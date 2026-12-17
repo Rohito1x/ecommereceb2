@@ -1,0 +1,166 @@
+@import "tailwindcss";
+
+@theme inline {
+  --font-sans: var(--font-noto-sans), var(--font-noto-devanagari), ui-sans-serif,
+    system-ui, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --color-paper: #f4f5f7;
+  --color-ink: #111827;
+  --color-sindoor: #d9480f;
+  --color-ledger: #15803d;
+  --color-amber: #b45309;
+  --color-rule: #e5e7eb;
+}
+
+@layer base {
+  html {
+    color-scheme: light;
+  }
+
+  body {
+    @apply bg-paper text-ink font-sans antialiased;
+  }
+
+  h1 {
+    @apply text-xl font-bold tracking-tight sm:text-2xl;
+  }
+
+  h2 {
+    @apply text-base font-bold tracking-tight;
+  }
+
+  a {
+    @apply underline-offset-4;
+  }
+
+  ::selection {
+    @apply bg-sindoor/20;
+  }
+}
+
+@layer components {
+  .card {
+    @apply rounded-xl border border-rule bg-white shadow-[0_1px_3px_rgba(17,24,39,0.05)];
+  }
+
+  .card-head {
+    @apply flex flex-wrap items-center justify-between gap-3 border-b border-rule px-5 py-3.5;
+  }
+
+  .card-body {
+    @apply p-4 sm:p-5;
+  }
+
+  .kicker {
+    @apply text-[11px] font-bold uppercase tracking-[0.12em] text-ink/55;
+  }
+
+  .btn {
+    @apply inline-flex items-center justify-center gap-1.5 rounded-lg border px-3.5 py-2 text-sm font-semibold transition-all focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sindoor disabled:cursor-not-allowed disabled:opacity-45;
+  }
+
+  .btn:not(.btn-primary):not(.btn-ledger):not(.btn-danger) {
+    @apply border-rule bg-white text-ink hover:border-ink/30 hover:bg-paper;
+  }
+
+  .btn-primary {
+    @apply border-sindoor bg-sindoor text-white shadow-xs hover:bg-[#c2410c] hover:border-[#c2410c];
+  }
+
+  .btn-ledger {
+    @apply border-ledger bg-ledger text-white shadow-xs hover:bg-[#166534] hover:border-[#166534];
+  }
+
+  .btn-danger {
+    @apply border-sindoor/40 bg-white text-sindoor hover:bg-sindoor/10;
+  }
+
+  .input {
+    @apply w-full rounded-lg border border-rule bg-white px-3.5 py-2 text-sm outline-none transition-colors focus:border-sindoor;
+  }
+
+  .field {
+    @apply flex flex-col gap-1;
+  }
+
+  .field-label {
+    @apply text-[11px] font-bold uppercase tracking-[0.1em] text-ink/60;
+  }
+
+  .field-hint {
+    @apply text-xs text-ink/55;
+  }
+
+  .note {
+    @apply rounded-lg border px-3.5 py-2.5 text-sm;
+  }
+
+  .note-info {
+    @apply border-rule bg-white text-ink/75;
+  }
+
+  .note-error {
+    @apply border-sindoor/40 bg-sindoor/5 text-sindoor;
+  }
+
+  .note-ok {
+    @apply border-ledger/40 bg-ledger/5 text-ledger;
+  }
+
+  .stamp {
+    @apply inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-semibold uppercase tracking-wider;
+  }
+
+  .stamp-ok {
+    @apply border-ledger/40 bg-ledger/5 text-ledger;
+  }
+
+  .stamp-missing {
+    @apply border-sindoor/40 bg-sindoor/5 text-sindoor;
+  }
+
+  .badge {
+    @apply inline-flex items-center rounded-full border border-ink/15 px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-wider;
+  }
+
+  .badge-draft {
+    @apply border-ink/20 bg-paper text-ink/70;
+  }
+
+  .badge-confirmed {
+    @apply border-ledger/40 bg-ledger/5 text-ledger;
+  }
+
+  .badge-cancelled {
+    @apply border-sindoor/40 bg-sindoor/5 text-sindoor;
+  }
+
+  .pill {
+    @apply inline-flex items-center gap-1.5 rounded-full border border-rule bg-white px-3 py-1 text-xs font-medium text-ink/75 transition-colors hover:border-sindoor/50 hover:text-sindoor;
+  }
+
+  .pill-active {
+    @apply border-sindoor bg-sindoor text-white hover:border-sindoor hover:text-white;
+  }
+
+  .table {
+    @apply w-full border-collapse text-sm;
+  }
+
+  .table th {
+    @apply border-b border-rule px-3 py-3 text-left text-[11px] font-bold uppercase tracking-wider text-ink/55;
+  }
+
+  .table td {
+    @apply border-b border-rule/70 px-3 py-3 align-middle;
+  }
+
+  .link {
+    @apply font-semibold text-sindoor hover:underline;
+  }
+
+  .row {
+    @apply flex flex-wrap items-center gap-2;
+  }
+}

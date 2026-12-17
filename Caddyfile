@@ -1,0 +1,24 @@
+# Himagiri production edge.
+# Automatic HTTPS (Let's Encrypt / ZeroSSL) for the public domain.
+#   /        -> Next.js PWA (frontend:3000)
+#   /api/*   -> FastAPI backend (backend:8000), prefix stripped
+#
+# DOMAIN comes from .env.prod (e.g. himagiri.example.com). For a throwaway
+# local check use DOMAIN=:80 (plain HTTP, no ACME).
+{$DOMAIN} {
+	encode zstd gzip
+
+	handle_path /api/* {
+		reverse_proxy backend:8000
+	}
+
+	handle {
+		reverse_proxy frontend:3000
+	}
+
+	# JSON access logs on stdout (collected by `docker compose logs caddy`)
+	log {
+		output stdout
+		format json
+	}
+}

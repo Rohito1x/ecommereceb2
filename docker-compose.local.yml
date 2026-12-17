@@ -1,0 +1,12 @@
+services:
+  caddy:
+    ports: !override
+      - "8080:80"
+
+  backend:
+    environment:
+      HIMAGIRI_DEV_LOG_OTP: "true"
+
+  worker:
+    environment:
+      HIMAGIRI_DEV_LOG_OTP: "true"

@@ -1,0 +1,168 @@
+name: himagiri
+
+# Shared backend/worker environment. Values come from .env.prod:
+#   docker compose --env-file .env.prod -f docker-compose.prod.yml up -d --build
+x-backend-env: &backend-env
+  HIMAGIRI_ENV: ${HIMAGIRI_ENV:-prod}
+  HIMAGIRI_DATABASE_URL: postgresql+psycopg://himagiri_app:${HIMAGIRI_APP_PASSWORD:?set HIMAGIRI_APP_PASSWORD}@postgres:5432/${POSTGRES_DB:-himagiri}
+  HIMAGIRI_OTP_SECRET: ${HIMAGIRI_OTP_SECRET:?set HIMAGIRI_OTP_SECRET}
+  HIMAGIRI_OTP_PROVIDER: ${HIMAGIRI_OTP_PROVIDER:-dev}
+  HIMAGIRI_SPARROW_SMS_TOKEN: ${HIMAGIRI_SPARROW_SMS_TOKEN:-}
+  HIMAGIRI_SPARROW_SMS_FROM: ${HIMAGIRI_SPARROW_SMS_FROM:-}
+  HIMAGIRI_DEV_LOG_OTP: "false"
+  HIMAGIRI_CORS_ORIGINS: ${HIMAGIRI_CORS_ORIGINS:-}
+  HIMAGIRI_WHATSAPP_VERIFY_TOKEN: ${HIMAGIRI_WHATSAPP_VERIFY_TOKEN:-}
+  HIMAGIRI_WHATSAPP_APP_SECRET: ${HIMAGIRI_WHATSAPP_APP_SECRET:-}
+  HIMAGIRI_WHATSAPP_PHONE_NUMBER_ID: ${HIMAGIRI_WHATSAPP_PHONE_NUMBER_ID:-}
+  HIMAGIRI_WHATSAPP_ACCESS_TOKEN: ${HIMAGIRI_WHATSAPP_ACCESS_TOKEN:-}
+  HIMAGIRI_FONEPAY_MERCHANT_CODE: ${HIMAGIRI_FONEPAY_MERCHANT_CODE:-}
+  HIMAGIRI_FONEPAY_SECRET_KEY: ${HIMAGIRI_FONEPAY_SECRET_KEY:-}
+  HIMAGIRI_ESEWA_PRODUCT_CODE: ${HIMAGIRI_ESEWA_PRODUCT_CODE:-}
+  HIMAGIRI_ESEWA_SECRET_KEY: ${HIMAGIRI_ESEWA_SECRET_KEY:-}
+  HIMAGIRI_STORAGE_BACKEND: s3
+  HIMAGIRI_S3_ENDPOINT: http://minio:9000
+  HIMAGIRI_S3_BUCKET: ${HIMAGIRI_S3_BUCKET:-himagiri}
+  HIMAGIRI_S3_ACCESS_KEY_ID: ${HIMAGIRI_S3_ACCESS_KEY_ID:-}
+  HIMAGIRI_S3_SECRET_ACCESS_KEY: ${HIMAGIRI_S3_SECRET_ACCESS_KEY:-}
+
+services:
+  # Internal-only data plane: no published ports.
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-himagiri}
+      POSTGRES_USER: ${POSTGRES_USER:-himagiri}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      # consumed by deploy/postgres-init/01-app-role.sh on first init
+      HIMAGIRI_APP_PASSWORD: ${HIMAGIRI_APP_PASSWORD:?set HIMAGIRI_APP_PASSWORD}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./deploy/postgres-init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks: [internal]
+
+  minio:
+    # Docker Hub minio/minio & minio/mc were retired; CoolLabs builds from upstream source
+    image: ghcr.io/coollabsio/minio:latest
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?set MINIO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?set MINIO_ROOT_PASSWORD}
+    volumes:
+      - miniodata:/data
+    networks: [internal]
+
+  # One-shot: wait for MinIO, create the bucket and the least-privilege app user.
+  minio-init:
+    image: ghcr.io/coollabsio/minio:latest
+    restart: "no"
+    depends_on: [minio]
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?set MINIO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?set MINIO_ROOT_PASSWORD}
+      HIMAGIRI_S3_BUCKET: ${HIMAGIRI_S3_BUCKET:-himagiri}
+      HIMAGIRI_S3_ACCESS_KEY_ID: ${HIMAGIRI_S3_ACCESS_KEY_ID:-}
+      HIMAGIRI_S3_SECRET_ACCESS_KEY: ${HIMAGIRI_S3_SECRET_ACCESS_KEY:-}
+    entrypoint: >
+      /bin/sh -c "
+      until mc alias set local http://minio:9000 \"$$MINIO_ROOT_USER\" \"$$MINIO_ROOT_PASSWORD\"; do sleep 2; done;
+      mc mb --ignore-existing local/$$HIMAGIRI_S3_BUCKET;
+      mc anonymous set none local/$$HIMAGIRI_S3_BUCKET;
+      if [ -n \"$$HIMAGIRI_S3_ACCESS_KEY_ID\" ]; then
+        mc admin user add local \"$$HIMAGIRI_S3_ACCESS_KEY_ID\" \"$$HIMAGIRI_S3_SECRET_ACCESS_KEY\" || true;
+        mc admin policy attach local readwrite --user \"$$HIMAGIRI_S3_ACCESS_KEY_ID\" || true;
+      fi;
+      echo 'minio ready';
+      "
+    networks: [internal]
+
+  # One-shot: schema as the owner role, then exit. Backend/worker wait for it.
+  migrate:
+    build: ./backend
+    restart: "no"
+    command: ["alembic", "upgrade", "head"]
+    environment:
+      <<: *backend-env
+      HIMAGIRI_DB_OWNER_URL: postgresql+psycopg://${POSTGRES_USER:-himagiri}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-himagiri}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks: [internal]
+
+  backend:
+    build: ./backend
+    restart: unless-stopped
+    environment: *backend-env
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+      minio-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3).status == 200 else 1)"
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    networks: [edge, internal]
+
+  worker:
+    build: ./backend
+    restart: unless-stopped
+    command: ["python", "-m", "app.worker"]
+    environment: *backend-env
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+      minio-init:
+        condition: service_completed_successfully
+    networks: [internal]
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:?set NEXT_PUBLIC_API_URL}
+    restart: unless-stopped
+    networks: [edge]
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      DOMAIN: ${DOMAIN:?set DOMAIN}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on: [backend, frontend]
+    networks: [edge]
+
+networks:
+  edge: {}
+  internal:
+    internal: true
+
+volumes:
+  pgdata: {}
+  miniodata: {}
+  caddy_data: {}
+  caddy_config: {}
