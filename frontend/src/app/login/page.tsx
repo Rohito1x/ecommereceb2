@@ -34,6 +34,11 @@ export default function LoginPage() {
     () => window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1",
     () => false,
   );
+  const hydrated = useSyncExternalStore(
+    emptySubscribe,
+    () => true,
+    () => false,
+  );
 
   async function requestOtp(event: React.FormEvent) {
     event.preventDefault();
@@ -161,6 +166,7 @@ export default function LoginPage() {
               autoComplete="tel"
               value={phone}
               onChange={(e) => setPhone(e.target.value)}
+              readOnly={!hydrated}
               placeholder="9802000099"
               required
             />
@@ -175,7 +181,7 @@ export default function LoginPage() {
               required
             />
           </Field>
-          <Button type="submit" variant="primary" className="w-full" disabled={busy}>
+          <Button type="submit" variant="primary" className="w-full" disabled={busy || !hydrated}>
             {busy ? "Signing in…" : "Sign in with password"}
           </Button>
           <div className="flex items-center justify-between text-xs pt-1">
@@ -195,11 +201,12 @@ export default function LoginPage() {
               autoComplete="tel"
               value={phone}
               onChange={(e) => setPhone(e.target.value)}
+              readOnly={!hydrated}
               placeholder="9800000002"
               required
             />
           </Field>
-          <Button type="submit" variant="primary" className="w-full" disabled={busy}>
+          <Button type="submit" variant="primary" className="w-full" disabled={busy || !hydrated}>
             {busy ? "Sending…" : "Send OTP"}
           </Button>
           <div className="flex items-center justify-between text-xs pt-1">
@@ -228,7 +235,7 @@ export default function LoginPage() {
             />
           </Field>
           <div className="row">
-            <Button type="submit" variant="primary" className="flex-1" disabled={busy}>
+            <Button type="submit" variant="primary" className="flex-1" disabled={busy || !hydrated}>
               {busy ? "Verifying…" : "Verify & sign in"}
             </Button>
             <Button

@@ -416,6 +416,83 @@ def test_existing_user_can_verify_email_from_dashboard_and_blocks_conflicts(clie
     assert conflict.status_code == 409
 
 
+def test_mail_verified_signup_makes_phone_otp_optional(client, fixed_otp):
+    # Unverified signup without either phone OTP or email proof -> 422
+    no_proof = client.post(
+        "/auth/signup",
+        json={
+            "phone": "9841009901",
+            "password": "StrongPass#2082",
+            "business_name": "Unverified Traders",
+            "role": "buyer",
+        },
+    )
+    assert no_proof.status_code == 422
+
+    # Mail verified ONLY (zero /auth/otp/request calls for phone) -> 201 Created!
+    assert (
+        client.post(
+            "/auth/email/request",
+            json={"email": "mailonly@himagiri.np", "purpose": "signup"},
+        ).status_code
+        == 202
+    )
+    email_tok = client.post(
+        "/auth/email/verify-token",
+        json={"email": "mailonly@himagiri.np", "code": "123456", "purpose": "signup"},
+    ).json()["email_verification_token"]
+
+    ok = client.post(
+        "/auth/signup",
+        json={
+            "phone": "9841009901",
+            "email": "mailonly@himagiri.np",
+            "email_verification_token": email_tok,
+            "password": "StrongPass#2082",
+            "business_name": "Mail First Hardware",
+            "full_name": "Hari Maya",
+            "role": "buyer",
+        },
+        headers={"Idempotency-Key": "signup-mail-only-1"},
+    )
+    assert ok.status_code == 201, ok.text
+    assert ok.json()["user"]["email"] == "mailonly@himagiri.np"
+    assert ok.json()["user"]["email_verified_at"] is not None
+
+    # Password login with the phone number works immediately
+    login = client.post(
+        "/auth/login/password",
+        json={"phone": "9841009901", "password": "StrongPass#2082"},
+    )
+    assert login.status_code == 200
+
+    # Existing phone cannot be overwritten even with a new verified email
+    assert (
+        client.post(
+            "/auth/email/request",
+            json={"email": "attacker@himagiri.np", "purpose": "signup"},
+        ).status_code
+        == 202
+    )
+    atk_tok = client.post(
+        "/auth/email/verify-token",
+        json={"email": "attacker@himagiri.np", "code": "123456", "purpose": "signup"},
+    ).json()["email_verification_token"]
+    dup_phone = client.post(
+        "/auth/signup",
+        json={
+            "phone": "9841009901",
+            "email": "attacker@himagiri.np",
+            "email_verification_token": atk_tok,
+            "password": "StrongPass#2082",
+            "business_name": "Hijack Shop",
+            "role": "buyer",
+        },
+        headers={"Idempotency-Key": "signup-mail-only-dup-phone"},
+    )
+    assert dup_phone.status_code == 409
+
+
 def test_migration_0011_roundtrip_on_isolated_db():
     owner_url = os.environ["HIMAGIRI_DB_OWNER_URL"]
     base_url = owner_url.rsplit("/", 1)[0]

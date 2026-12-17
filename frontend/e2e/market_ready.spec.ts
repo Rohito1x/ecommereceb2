@@ -144,16 +144,10 @@ test("Verified buyer password login, Add to Bulk Cart, Checkout, Live Tracking &
   await expect(page.getByText(/Order Placed/i)).toBeVisible();
 });
 
-test("Self-Signup -> Phone & Email OTP -> Forgot Password -> Password Reset invalidates old session", async ({ page, request }) => {
+test("Self-Signup with Mail OTP (Phone OTP skipped) -> Forgot Password -> Reset invalidates old session", async ({ page, request }) => {
   const uniquePhone = `9849${String(Math.floor(100000 + Math.random() * 899999))}`;
   const uniqueEmail = `buyer.${uniquePhone}@himagiri.example`;
   await page.goto("/signup");
-  await page.getByPlaceholder("9841000099").fill(uniquePhone);
-  const otpReq1 = page.waitForResponse(
-    (res) => res.url().includes("/auth/otp/request") && res.request().method() === "POST",
-  );
-  await page.getByRole("button", { name: "Send OTP" }).click();
-  expect((await otpReq1).status()).toBe(202);
 
   await page.getByPlaceholder("orders@company.com").fill(uniqueEmail);
   const emailOtpReq = page.waitForResponse(
@@ -162,9 +156,9 @@ test("Self-Signup -> Phone & Email OTP -> Forgot Password -> Password Reset inva
   await page.getByRole("button", { name: /Send Mail Code/i }).click();
   expect((await emailOtpReq).status()).toBe(202);
 
-  const signupOtp = readLatestOtp(uniquePhone);
+  await page.getByPlaceholder("9841000099").fill(uniquePhone);
+
   const signupEmailOtp = readLatestEmailOtp(uniqueEmail);
-  await page.getByPlaceholder("Phone OTP (6 digits)").fill(signupOtp);
   await page.getByPlaceholder("Email code (6 digits)").fill(signupEmailOtp);
   await page.getByPlaceholder("Minimum 8 characters").fill("E2ePass#2082");
   await page.getByRole("button", { name: /Verify & Continue/i }).click();

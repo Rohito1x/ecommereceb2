@@ -170,10 +170,14 @@ class SignupIn(BaseModel):
 
     @model_validator(mode="after")
     def _require_verification(self) -> "SignupIn":
-        if not self.otp_verification_token and not self.otp_code:
-            raise ValueError("otp_verification_token or otp_code is required")
-        if self.email is not None and not self.email_verification_token and not self.email_otp_code:
+        has_phone_proof = bool(self.otp_verification_token or self.otp_code)
+        has_email_proof = bool(self.email_verification_token or self.email_otp_code)
+        if self.email is not None and not has_email_proof:
             raise ValueError("email must be verified with email_verification_token or email_otp_code")
+        if self.email is None and has_email_proof:
+            raise ValueError("email is required with email verification proof")
+        if not has_phone_proof and not (self.email is not None and has_email_proof):
+            raise ValueError("verify either business email or phone before signup")
         return self
 
 

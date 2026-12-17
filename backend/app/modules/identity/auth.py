@@ -521,13 +521,6 @@ def signup_business(
     email_verification_token: str | None = None,
     email_otp_code: str | None = None,
 ) -> tuple[str, UserContext]:
-    if otp_verification_token:
-        consume_purpose_token(db, phone, otp_verification_token, "signup")
-    elif otp_code:
-        _consume_matching_otp(db, phone, otp_code, "signup")
-    else:
-        raise HTTPException(status_code=422, detail="otp_verification_token or otp_code is required")
-
     norm_email: str | None = None
     email_verified_at = None
     if email is not None and email.strip():
@@ -539,6 +532,16 @@ def signup_business(
         else:
             raise HTTPException(status_code=422, detail="email verification proof required")
         email_verified_at = utcnow()
+
+    phone_verified = False
+    if otp_verification_token:
+        consume_purpose_token(db, phone, otp_verification_token, "signup")
+        phone_verified = True
+    elif otp_code:
+        _consume_matching_otp(db, phone, otp_code, "signup")
+        phone_verified = True
+    elif email_verified_at is None:
+        raise HTTPException(status_code=422, detail="verify either business email or phone before signup")
 
     resolved_hub_id = trade_hub_id
     if resolved_hub_id is None and trade_hub_slug:
@@ -603,7 +606,12 @@ def signup_business(
             action="auth.signup",
             target_type="tenant",
             target_id=tenant_id,
-            detail_json={"role": role, "has_pan": pan is not None, "has_verified_email": norm_email is not None},
+            detail_json={
+                "role": role,
+                "has_pan": pan is not None,
+                "has_verified_email": norm_email is not None,
+                "has_verified_phone": phone_verified,
+            },
             created_at=now,
         )
     )
