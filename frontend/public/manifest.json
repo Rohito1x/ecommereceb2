@@ -1,0 +1,19 @@
+{
+  "name": "Himagiri",
+  "short_name": "Himagiri",
+  "description": "B2B trade corridor, shared-cargo LTL logistics and credit-data console for Nepal.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#faf7f2",
+  "theme_color": "#c8402a",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

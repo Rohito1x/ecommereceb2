@@ -1,0 +1,37 @@
+[project]
+name = "himagiri-backend"
+version = "0.1.0"
+description = "Himagiri — Birgunj–Kathmandu corridor trade, LTL pooling and credit-data operating system (Phase 1 backend)"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.32",
+    "sqlalchemy>=2.0.36",
+    "alembic>=1.14",
+    "psycopg[binary]>=3.2",
+    "pydantic>=2.10",
+    "pydantic-settings>=2.7",
+    "fpdf2>=2.9.0",
+    "boto3>=1.44.23",
+    "uharfbuzz>=0.57.0",
+    "httpx>=0.28",
+    "argon2-cffi>=23.1",
+    "pillow>=10.0",
+    "python-multipart>=0.0.20",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "nepali-datetime>=1.0.8",
+    "ruff>=0.8",
+    "pypdf>=7.3.1",
+    "bandit>=1.8",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.ruff]
+lint.ignore = ["B008"]  # Depends(...) in parameter defaults is the FastAPI idiom
