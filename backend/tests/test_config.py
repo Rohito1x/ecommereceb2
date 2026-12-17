@@ -26,6 +26,22 @@ def test_cors_allows_the_default_frontend_origin():
     assert r.headers["access-control-allow-origin"] == "http://localhost:3000"
 
 
+def test_root_home_route_returns_service_metadata():
+    from fastapi.testclient import TestClient
+
+    from app.main import create_app
+
+    with TestClient(create_app()) as c:
+        r = c.get("/")
+    assert r.status_code == 200
+    assert r.json() == {
+        "service": "Himagiri API",
+        "status": "ok",
+        "health": "/health",
+        "home": "/market/home",
+    }
+
+
 def test_alembic_ini_fallback_url_is_not_the_legacy_himagiri_db():
     url = next(
         line

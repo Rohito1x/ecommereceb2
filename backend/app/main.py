@@ -46,6 +46,16 @@ def create_app() -> FastAPI:
     app.include_router(marketplace_router)
     app.include_router(payments_router)
 
+    @app.get("/")
+    def root() -> dict[str, str]:
+        """Service home metadata for platform probes and root browser hits."""
+        return {
+            "service": "Himagiri API",
+            "status": "ok",
+            "health": "/health",
+            "home": "/market/home",
+        }
+
     @app.get("/health")
     def health() -> dict:
         """Liveness + DB reachability (Caddy/Docker composability later)."""

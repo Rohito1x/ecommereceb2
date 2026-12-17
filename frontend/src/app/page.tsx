@@ -184,10 +184,31 @@ export default function DashboardPage() {
   const [actionOk, setActionOk] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [supplierTab, setSupplierTab] = useState<"desk" | "settings">("desk");
+  const [homeView, setHomeView] = useState<"desk" | "market">("desk");
 
   if (!session) return <MarketplaceHome />;
   // Keep guest reference unused lint clean while preserving fallback type
   void GuestTradeLanding;
+
+  if (homeView === "market") {
+    return (
+      <div className="space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rule bg-white px-4 py-2.5 text-xs">
+          <span className="font-semibold text-ink">
+            Viewing Wholesale Marketplace as {session.tenant?.name ?? session.user.phone}
+          </span>
+          <button
+            type="button"
+            onClick={() => setHomeView("desk")}
+            className="btn px-3 py-1 text-xs cursor-pointer"
+          >
+            Back to Trade Desk →
+          </button>
+        </div>
+        <MarketplaceHome />
+      </div>
+    );
+  }
 
   const current = tenant ?? session.tenant;
   const links =
@@ -267,6 +288,13 @@ export default function DashboardPage() {
 
         {isWholesaler ? (
           <div className="row">
+            <button
+              type="button"
+              onClick={() => setHomeView("market")}
+              className="btn no-underline cursor-pointer"
+            >
+              Browse Marketplace
+            </button>
             <Link href="/catalogue" className="btn btn-primary no-underline">
               <IconCart className="h-4 w-4" />
               <span>Place Buy Order</span>
@@ -278,6 +306,13 @@ export default function DashboardPage() {
           </div>
         ) : isSupplier ? (
           <div className="row">
+            <button
+              type="button"
+              onClick={() => setHomeView("market")}
+              className="btn no-underline cursor-pointer"
+            >
+              Browse Marketplace
+            </button>
             <Link href="/orders" className="btn btn-primary no-underline">
               <IconOrder className="h-4 w-4" />
               <span>Sell Orders ({draftOrders.length} pending)</span>

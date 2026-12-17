@@ -37,6 +37,7 @@ const SUPPLIER_NAV: NavItem[] = [
 
 const WHOLESALER_NAV: NavItem[] = [
   { href: "/", label: "Trade Desk", icon: "home" },
+  { href: "/search", label: "Marketplace", icon: "buy" },
   { href: "/dashboard", label: "Dashboard", icon: "sell" },
   { href: "/catalogue", label: "Buy Stock", icon: "buy" },
   { href: "/rfq", label: "RFQs", icon: "orders" },
