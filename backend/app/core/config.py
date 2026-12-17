@@ -32,8 +32,8 @@ class Settings(BaseSettings):
     outbox_batch: int = 20
     outbox_max_attempts: int = 5
     outbox_poll_seconds: float = 5.0
-    # immutable document storage (M4): local write-once FS or S3-compatible
-    storage_backend: str = "local"  # 'local' | 's3'
+    # immutable document storage (M4): local write-once FS, S3-compatible, or PostgreSQL db
+    storage_backend: str = "local"  # 'local' | 's3' | 'db'
     storage_local_root: str = "./var/object_store"
     s3_endpoint: str = ""  # e.g. https://minio.example.com.np
     s3_bucket: str = "himagiri"
@@ -88,6 +88,10 @@ def validate_startup_settings() -> None:
     if settings.otp_provider == "whatsapp" and not settings.whatsapp_access_token:
         raise RuntimeError(
             "HIMAGIRI_OTP_PROVIDER=whatsapp requires HIMAGIRI_WHATSAPP_ACCESS_TOKEN"
+        )
+    if settings.storage_backend not in ("local", "s3", "db"):
+        raise RuntimeError(
+            f"HIMAGIRI_STORAGE_BACKEND must be local|s3|db, got {settings.storage_backend!r}"
         )
     if settings.email_otp_provider not in ("dev", "brevo"):
         raise RuntimeError(

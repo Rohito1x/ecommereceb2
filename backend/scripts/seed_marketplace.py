@@ -273,6 +273,8 @@ def _ensure_seller_tenant(
         store.put(logo_key, _render_logo_png(initials, accent))
         sp.logo_key = logo_key
         sp.logo_mime_type = "image/png"
+    elif not store.exists(sp.logo_key):
+        store.put(sp.logo_key, _render_logo_png(initials, accent))
     return t
 
 
@@ -628,7 +630,8 @@ def run() -> None:
         if corridor_sup is not None:
             corridor_sup.can_sell = True
             corridor_sup.trade_hub_id = corridor_sup.trade_hub_id or hubs["birgunj"].id
-            if db.scalar(select(SellerProfile).where(SellerProfile.tenant_id == corridor_sup.id)) is None:
+            sp_c = db.scalar(select(SellerProfile).where(SellerProfile.tenant_id == corridor_sup.id))
+            if sp_c is None:
                 lk = f"marketplace/logos/{corridor_sup.id}/{uuid.uuid4().hex}.png"
                 store.put(lk, _render_logo_png("HH", (217, 119, 6)))
                 db.add(
@@ -646,6 +649,8 @@ def run() -> None:
                         updated_at=utcnow(),
                     )
                 )
+            elif sp_c.logo_key and not store.exists(sp_c.logo_key):
+                store.put(sp_c.logo_key, _render_logo_png("HH", (217, 119, 6)))
             sup_owner = db.scalar(select(User).where(User.tenant_id == corridor_sup.id, User.role == "owner"))
             if sup_owner is not None:
                 sup_owner.password_hash = demo_pw_hash
@@ -877,6 +882,18 @@ def run() -> None:
                     )
                     if idx == 0:
                         p.image_key = key
+            else:
+                for idx, img_row in enumerate(existing_imgs):
+                    if not store.exists(img_row.image_key):
+                        png = _render_product_png(
+                            category=item["category"],
+                            title=item["name"],
+                            brand=item["brand"],
+                            sku=item["sku"],
+                            hub=item["seller"],
+                            variant=idx % 2,
+                        )
+                        store.put(img_row.image_key, png)
 
             seeded_prods.append(p)
 

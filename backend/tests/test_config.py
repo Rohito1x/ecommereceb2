@@ -111,3 +111,9 @@ def test_email_otp_provider_validation_and_prod_placeholder_rejection(monkeypatc
 
     monkeypatch.setattr(settings, "brevo_api_key", "xkeysib-real-key-123")
     validate_startup_settings()
+
+    monkeypatch.setattr(settings, "storage_backend", "ftp")
+    with pytest.raises(RuntimeError, match="local\\|s3\\|db"):
+        validate_startup_settings()
+    monkeypatch.setattr(settings, "storage_backend", "db")
+    validate_startup_settings()

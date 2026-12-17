@@ -1,16 +1,20 @@
 """Write-once object storage for immutable documents (AGENTS.md §2, M4).
 
-Two backends behind one protocol:
+Three backends behind one protocol:
 - local: content-addressed files with O_CREAT|O_EXCL — dev and pytest, no
   extra containers; an existing key can never be overwritten.
 - s3: S3-compatible (MinIO / Nepal-hosted) via boto3 with IfNoneMatch='*'
-  puts for the same write-once guarantee. Selected by env config:
-  HIMAGIRI_STORAGE_BACKEND=local|s3.
+  puts for the same write-once guarantee.
+- db: write-once PostgreSQL BYTEA store (`object_blobs` via SECURITY DEFINER
+  `blob_*` helpers) for stateless deployments without MinIO/S3.
+Selected by env config: HIMAGIRI_STORAGE_BACKEND=local|s3|db.
 """
 
 import os
 import re
 from typing import Protocol
+
+from sqlalchemy import LargeBinary, Text, bindparam, text
 
 from app.core.config import settings
 
@@ -102,6 +106,43 @@ class S3ObjectStore:
             return False
 
 
+class DbObjectStore:
+    """Write-once PostgreSQL BYTEA backend for stateless container platforms."""
+
+    def put(self, key: str, data: bytes) -> None:
+        from app.core.db import SessionLocal
+
+        _check_key(key)
+        stmt = text("SELECT blob_put(:k, :d)").bindparams(
+            bindparam("k", type_=Text()),
+            bindparam("d", type_=LargeBinary()),
+        )
+        with SessionLocal() as db:
+            inserted = bool(db.execute(stmt, {"k": key, "d": data}).scalar())
+            db.commit()
+        if not inserted:
+            raise ObjectExistsError(key)
+
+    def get(self, key: str) -> bytes:
+        from app.core.db import SessionLocal
+
+        _check_key(key)
+        stmt = text("SELECT blob_get(:k)").bindparams(bindparam("k", type_=Text()))
+        with SessionLocal() as db:
+            raw = db.execute(stmt, {"k": key}).scalar()
+        if raw is None:
+            raise FileNotFoundError(key)
+        return bytes(raw)
+
+    def exists(self, key: str) -> bool:
+        from app.core.db import SessionLocal
+
+        _check_key(key)
+        stmt = text("SELECT blob_exists(:k)").bindparams(bindparam("k", type_=Text()))
+        with SessionLocal() as db:
+            return bool(db.execute(stmt, {"k": key}).scalar())
+
+
 def get_object_store() -> ObjectStore:
     if settings.storage_backend == "local":
         return LocalObjectStore(settings.storage_local_root)
@@ -110,4 +151,6 @@ def get_object_store() -> ObjectStore:
             settings.s3_endpoint, settings.s3_bucket,
             settings.s3_access_key_id, settings.s3_secret_access_key,
         )
+    if settings.storage_backend == "db":
+        return DbObjectStore()
     raise ValueError(f"unknown storage backend: {settings.storage_backend!r}")

@@ -2,7 +2,17 @@
 
 from datetime import date, datetime
 
-from sqlalchemy import BigInteger, Date, DateTime, Identity, Index, Integer, String
+from sqlalchemy import (
+    BigInteger,
+    Date,
+    DateTime,
+    Identity,
+    Index,
+    Integer,
+    LargeBinary,
+    String,
+    Text,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -52,3 +62,12 @@ class BsAdMonth(Base):
     bs_year: Mapped[int] = mapped_column(Integer, primary_key=True)
     bs_month: Mapped[int] = mapped_column(Integer, primary_key=True)
     ad_start: Mapped[date] = mapped_column(Date)
+
+
+class ObjectBlob(Base):
+    """Write-once binary blob storage in PostgreSQL when HIMAGIRI_STORAGE_BACKEND=db."""
+
+    __tablename__ = "object_blobs"
+    key: Mapped[str] = mapped_column(Text, primary_key=True)
+    data: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
