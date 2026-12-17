@@ -27,6 +27,7 @@ from sqlalchemy import create_engine, delete, func, select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
 
+import app.modules.marketplace.models  # noqa: F401 — register trade_hubs FK target for Tenant
 from app.core.config import settings
 from app.core.timeutil import utcnow
 from app.modules.catalog_orders.models import (
