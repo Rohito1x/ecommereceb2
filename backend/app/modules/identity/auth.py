@@ -107,10 +107,22 @@ def hash_email_otp(email: str, code: str) -> str:
 
 
 def deliver_email_otp(email: str, code: str, purpose: str) -> None:
+    import httpx
+
     from app.modules.identity.email_providers import get_email_otp_provider
 
     try:
         get_email_otp_provider().send_email_otp(email, code, purpose)
+    except httpx.HTTPStatusError as exc:
+        logger.error(
+            "Email OTP provider rejected request (%s): status=%s body=%s",
+            purpose,
+            exc.response.status_code,
+            exc.response.text[:300],
+        )
+        raise HTTPException(
+            status_code=502, detail="email verification delivery failed, try again"
+        ) from None
     except Exception:
         logger.exception("Email OTP delivery failed (%s)", purpose)
         raise HTTPException(
@@ -121,6 +133,11 @@ def deliver_email_otp(email: str, code: str, purpose: str) -> None:
 def issue_email_otp(db: Session, email: str, purpose: str = "signup") -> None:
     if purpose not in ("signup", "verify_email", "password_reset"):
         raise HTTPException(status_code=422, detail="invalid email verification purpose")
+    if settings.env == "prod" and settings.email_otp_provider == "dev":
+        raise HTTPException(
+            status_code=503,
+            detail="live email verification provider (brevo) is not configured yet",
+        )
     norm_email = email.strip().lower()
     db.execute(
         text(
@@ -147,9 +164,14 @@ def issue_email_otp(db: Session, email: str, purpose: str = "signup") -> None:
             created_at=utcnow(),
         )
     )
+    db.flush()
+    try:
+        deliver_email_otp(norm_email, code, purpose)
+    except Exception:
+        db.rollback()
+        raise
     db.commit()
     log_dev_email_otp(norm_email, purpose, code)
-    deliver_email_otp(norm_email, code, purpose)
 
 
 def _consume_matching_email_otp(db: Session, email: str, code: str, purpose: str) -> None:

@@ -54,6 +54,38 @@ def test_brevo_provider_sends_v3_smtp_request_and_maps_errors(client, fixed_otp,
     )
     assert r_fail.status_code == 502
 
+    # Unconfigured dev provider in prod fails loud (503) instead of pretending 202
+    monkeypatch.setattr(settings, "env", "prod")
+    monkeypatch.setattr(settings, "email_otp_provider", "dev")
+    r_unconf = client.post(
+        "/auth/email/request",
+        json={"email": "unconfigured@nepalcable.com", "purpose": "signup"},
+    )
+    assert r_unconf.status_code == 503
+
+
+def test_failed_brevo_delivery_preserves_hourly_retry_quota(client, fixed_otp, monkeypatch, owner_conn):
+    def _fail_post(url, *, headers, json, timeout):
+        raise httpx.ConnectError("brevo unreachable")
+
+    monkeypatch.setattr(settings, "email_otp_provider", "brevo")
+    monkeypatch.setattr(settings, "brevo_api_key", "xkeysib-test-secret-001")
+    monkeypatch.setattr(settings, "brevo_sender_email", "verify@himagiri.np")
+    monkeypatch.setattr("app.modules.identity.email_providers.httpx.post", _fail_post)
+
+    for _ in range(3):
+        r = client.post(
+            "/auth/email/request",
+            json={"email": "retry@nepalcable.com", "purpose": "signup"},
+        )
+        assert r.status_code == 502
+
+    # Rolled back failed deliveries -> zero orphan OTP rows & quota intact
+    cnt = owner_conn.execute(
+        text("SELECT count(*) FROM email_otp_codes WHERE email = 'retry@nepalcable.com'")
+    ).scalar()
+    assert cnt == 0
+
 
 def test_email_otp_rate_limit_attempt_cap_and_single_use_token(client, monkeypatch):
     codes = iter(["111222", "222333", "333444", "444555", "555666", "666777"])
