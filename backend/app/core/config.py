@@ -23,9 +23,13 @@ class Settings(BaseSettings):
     otp_provider: str = "dev"
     sparrow_sms_token: str = ""
     sparrow_sms_from: str = ""
-    # Email OTP delivery channel via Brevo transactional API: dev | brevo
+    # Email OTP delivery channel via Brevo transactional API/SMTP: dev | brevo
     email_otp_provider: str = "dev"
     brevo_api_key: str = ""
+    brevo_smtp_login: str = ""
+    brevo_smtp_key: str = ""
+    brevo_smtp_host: str = "smtp-relay.brevo.com"
+    brevo_smtp_port: int = 587
     brevo_sender_email: str = ""
     brevo_sender_name: str = "Himagiri B2B"
     # outbox worker (Postgres-only, no Redis/Kafka/Celery)
@@ -98,11 +102,15 @@ def validate_startup_settings() -> None:
             f"HIMAGIRI_EMAIL_OTP_PROVIDER must be dev|brevo, got {settings.email_otp_provider!r}"
         )
     if settings.email_otp_provider == "brevo" and not (
-        settings.brevo_api_key and settings.brevo_sender_email
+        settings.brevo_sender_email
+        and (
+            settings.brevo_api_key
+            or (settings.brevo_smtp_login and settings.brevo_smtp_key)
+        )
     ):
         raise RuntimeError(
-            "HIMAGIRI_EMAIL_OTP_PROVIDER=brevo requires HIMAGIRI_BREVO_API_KEY and "
-            "HIMAGIRI_BREVO_SENDER_EMAIL"
+            "HIMAGIRI_EMAIL_OTP_PROVIDER=brevo requires HIMAGIRI_BREVO_SENDER_EMAIL and either "
+            "HIMAGIRI_BREVO_API_KEY or (HIMAGIRI_BREVO_SMTP_LOGIN + HIMAGIRI_BREVO_SMTP_KEY)"
         )
     if settings.env == "prod":
         if (
@@ -124,6 +132,7 @@ def validate_startup_settings() -> None:
             ("HIMAGIRI_ESEWA_SECRET_KEY", settings.esewa_secret_key),
             ("HIMAGIRI_S3_SECRET_ACCESS_KEY", settings.s3_secret_access_key),
             ("HIMAGIRI_BREVO_API_KEY", settings.brevo_api_key),
+            ("HIMAGIRI_BREVO_SMTP_KEY", settings.brevo_smtp_key),
         ):
             if val.strip().startswith("change-me"):
                 raise RuntimeError(

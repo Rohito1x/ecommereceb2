@@ -97,12 +97,20 @@ def test_email_otp_provider_validation_and_prod_placeholder_rejection(monkeypatc
 
     monkeypatch.setattr(settings, "email_otp_provider", "brevo")
     monkeypatch.setattr(settings, "brevo_api_key", "")
+    monkeypatch.setattr(settings, "brevo_smtp_login", "")
+    monkeypatch.setattr(settings, "brevo_smtp_key", "")
     monkeypatch.setattr(settings, "brevo_sender_email", "")
     with pytest.raises(RuntimeError, match="HIMAGIRI_BREVO_API_KEY"):
         validate_startup_settings()
 
-    monkeypatch.setattr(settings, "brevo_api_key", "change-me-brevo")
     monkeypatch.setattr(settings, "brevo_sender_email", "noreply@himagiri.np")
+    monkeypatch.setattr(settings, "brevo_smtp_login", "ba0a74001@smtp-brevo.com")
+    monkeypatch.setattr(settings, "brevo_smtp_key", "xsmtpsib-test-key")
+    validate_startup_settings()
+    monkeypatch.setattr(settings, "brevo_smtp_login", "")
+    monkeypatch.setattr(settings, "brevo_smtp_key", "")
+
+    monkeypatch.setattr(settings, "brevo_api_key", "change-me-brevo")
     monkeypatch.setattr(settings, "env", "prod")
     monkeypatch.setattr(settings, "otp_secret", "a-real-production-secret")
     monkeypatch.setattr(settings, "cors_origins", "https://ecommereceb2.vercel.app")

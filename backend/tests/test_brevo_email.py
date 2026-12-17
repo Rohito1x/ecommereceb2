@@ -87,6 +87,55 @@ def test_failed_brevo_delivery_preserves_hourly_retry_quota(client, fixed_otp, m
     assert cnt == 0
 
 
+def test_brevo_smtp_provider_fallback_uses_starttls(client, fixed_otp, monkeypatch):
+    sent: list[dict] = []
+
+    class _FakeSmtp:
+        def __init__(self, host, port, timeout=10):
+            sent.append({"host": host, "port": port, "timeout": timeout})
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def starttls(self):
+            sent[-1]["starttls"] = True
+
+        def login(self, user, password):
+            sent[-1]["login"] = (user, password)
+
+        def send_message(self, msg):
+            sent[-1]["subject"] = msg["Subject"]
+            sent[-1]["from"] = msg["From"]
+            sent[-1]["to"] = msg["To"]
+            sent[-1]["payload"] = msg.as_string()
+
+    monkeypatch.setattr(settings, "email_otp_provider", "brevo")
+    monkeypatch.setattr(settings, "brevo_api_key", "")
+    monkeypatch.setattr(settings, "brevo_smtp_login", "ba0a74001@smtp-brevo.com")
+    monkeypatch.setattr(settings, "brevo_smtp_key", "xsmtpsib-secret-key")
+    monkeypatch.setattr(settings, "brevo_sender_email", "bajrangshroff10@gmail.com")
+    monkeypatch.setattr(settings, "brevo_sender_name", "Namaste Infosys")
+    monkeypatch.setattr("app.modules.identity.email_providers.smtplib.SMTP", _FakeSmtp)
+
+    r = client.post(
+        "/auth/email/request",
+        json={"email": "Smtp.Test@NepalCable.com", "purpose": "signup"},
+    )
+    assert r.status_code == 202, r.text
+    assert len(sent) == 1
+    assert sent[0]["host"] == "smtp-relay.brevo.com"
+    assert sent[0]["port"] == 587
+    assert sent[0]["starttls"] is True
+    assert sent[0]["login"] == ("ba0a74001@smtp-brevo.com", "xsmtpsib-secret-key")
+    assert "bajrangshroff10@gmail.com" in sent[0]["from"]
+    assert sent[0]["to"] == "smtp.test@nepalcable.com"
+    assert "123456" in sent[0]["subject"]
+    assert "123456" in sent[0]["payload"]
+
+
 def test_email_otp_rate_limit_attempt_cap_and_single_use_token(client, monkeypatch):
     codes = iter(["111222", "222333", "333444", "444555", "555666", "666777"])
     monkeypatch.setattr("app.modules.identity.auth.generate_otp", lambda: next(codes))
