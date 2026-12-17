@@ -13,13 +13,16 @@ from app.modules.identity.auth import (
     ensure_seller_active,
     ensure_supplier,
     get_current_user,
+    issue_email_otp,
     issue_otp,
     require_platform_admin,
     require_tenant_owner,
     reset_user_password,
     signup_business,
+    verify_email_otp_for_purpose,
     verify_otp,
     verify_otp_for_purpose,
+    verify_user_email_code,
 )
 from app.modules.identity.models import (
     DealerTier,
@@ -33,6 +36,10 @@ from app.modules.identity.schemas import (
     DealerTierAssignmentOut,
     DealerTierCreate,
     DealerTierOut,
+    EmailOtpRequestIn,
+    EmailOtpVerifyIn,
+    EmailOtpVerifyTokenIn,
+    EmailVerificationTokenOut,
     KycVerify,
     LoginOut,
     OtpPurposeTokenOut,
@@ -52,14 +59,32 @@ from app.modules.subscriptions import service as subscriptions
 router = APIRouter()
 
 
-def _build_login_out(db: Session, token: str, ctx: UserContext) -> LoginOut:
-    user = UserOut(
+def _ctx_to_user_out(ctx: UserContext) -> UserOut:
+    return UserOut(
         id=ctx.user_id,
         tenant_id=ctx.tenant_id,
         phone=ctx.phone,
         full_name=ctx.full_name,
         role=ctx.role,
+        email=ctx.email,
+        email_verified_at=ctx.email_verified_at.isoformat() if ctx.email_verified_at else None,
     )
+
+
+def _model_to_user_out(u: User) -> UserOut:
+    return UserOut(
+        id=u.id,
+        tenant_id=u.tenant_id,
+        phone=u.phone,
+        full_name=u.full_name,
+        role=u.role,
+        email=u.email,
+        email_verified_at=u.email_verified_at.isoformat() if u.email_verified_at else None,
+    )
+
+
+def _build_login_out(db: Session, token: str, ctx: UserContext) -> LoginOut:
+    user = _ctx_to_user_out(ctx)
     tenant_out = None
     if ctx.tenant_id is not None:
         from app.core.db import set_tenant_guc
@@ -94,6 +119,31 @@ def otp_verify_purpose(payload: OtpPurposeVerify, db: Session = Depends(get_db))
     return OtpPurposeTokenOut(otp_verification_token=tok)
 
 
+@router.post("/auth/email/request", status_code=202)
+def email_otp_request(payload: EmailOtpRequestIn, db: Session = Depends(get_db)) -> dict:
+    issue_email_otp(db, payload.email, purpose=payload.purpose)
+    return {"detail": "verification code sent"}
+
+
+@router.post("/auth/email/verify-token", response_model=EmailVerificationTokenOut)
+def email_otp_verify_token(
+    payload: EmailOtpVerifyTokenIn,
+    db: Session = Depends(get_db),
+) -> EmailVerificationTokenOut:
+    tok = verify_email_otp_for_purpose(db, payload.email, payload.code, payload.purpose)
+    return EmailVerificationTokenOut(email_verification_token=tok)
+
+
+@router.post("/auth/email/verify", response_model=UserOut)
+def email_verify_account(
+    payload: EmailOtpVerifyIn,
+    db: Session = Depends(get_db),
+    ctx: UserContext = Depends(get_current_user),
+) -> UserOut:
+    updated = verify_user_email_code(db, ctx=ctx, email=payload.email, code=payload.code)
+    return _ctx_to_user_out(updated)
+
+
 @router.post("/auth/signup", response_model=LoginOut, status_code=201)
 def auth_signup(
     payload: SignupIn,
@@ -115,6 +165,9 @@ def auth_signup(
         vat_registered=payload.vat_registered,
         otp_verification_token=payload.otp_verification_token,
         otp_code=payload.otp_code,
+        email=payload.email,
+        email_verification_token=payload.email_verification_token,
+        email_otp_code=payload.email_otp_code,
     )
     return _build_login_out(db, token, ctx)
 
@@ -154,7 +207,10 @@ def privacy_export(
     from app.modules.marketplace.models import BuyerAddress, CartItem, Rfq
 
     u = db.execute(
-        text("SELECT id, tenant_id, phone, full_name, role, created_at FROM users WHERE id = :id"),
+        text(
+            "SELECT id, tenant_id, phone, full_name, role, email, email_verified_at, created_at "
+            "FROM users WHERE id = :id"
+        ),
         {"id": ctx.user_id},
     ).fetchone()
     user_data = (
@@ -164,10 +220,19 @@ def privacy_export(
             "phone": u[2],
             "full_name": u[3],
             "role": u[4],
-            "created_at": u[5].isoformat() if u[5] else None,
+            "email": u[5],
+            "email_verified_at": u[6].isoformat() if u[6] else None,
+            "created_at": u[7].isoformat() if u[7] else None,
         }
         if u
-        else {"id": ctx.user_id, "phone": ctx.phone, "full_name": ctx.full_name, "role": ctx.role}
+        else {
+            "id": ctx.user_id,
+            "phone": ctx.phone,
+            "full_name": ctx.full_name,
+            "role": ctx.role,
+            "email": ctx.email,
+            "email_verified_at": ctx.email_verified_at.isoformat() if ctx.email_verified_at else None,
+        }
     )
     tenant_data = None
     addresses = []
@@ -407,10 +472,7 @@ def list_tenant_users(
     ctx: UserContext = Depends(require_tenant_owner),
 ) -> list[UserOut]:
     rows = db.scalars(select(User).where(User.tenant_id == ctx.tenant_id).order_by(User.id))
-    return [
-        UserOut(id=u.id, tenant_id=u.tenant_id, phone=u.phone, full_name=u.full_name, role=u.role)
-        for u in rows
-    ]
+    return [_model_to_user_out(u) for u in rows]
 
 
 @router.post("/tenants/me/users", response_model=UserOut, status_code=201)
@@ -437,10 +499,7 @@ def create_staff_user(
     except IntegrityError:
         db.rollback()
         raise HTTPException(status_code=409, detail="phone already registered") from None
-    return UserOut(
-        id=user.id, tenant_id=user.tenant_id, phone=user.phone,
-        full_name=user.full_name, role=user.role,
-    )
+    return _model_to_user_out(user)
 
 
 @router.get("/suppliers")

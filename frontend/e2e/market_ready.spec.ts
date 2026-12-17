@@ -24,6 +24,20 @@ function readLatestOtp(phone: string): string {
   throw new Error(`Could not find dev OTP for ${phone}`);
 }
 
+function readLatestEmailOtp(email: string): string {
+  const escaped = email.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const res = spawnSync("docker", ["logs", "--tail", "160", "himagiri-backend-1"], {
+    encoding: "utf-8",
+  });
+  const combined = `${res.stdout ?? ""}\n${res.stderr ?? ""}`;
+  const lines = combined.split(/\r?\n/);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const m = new RegExp(`EMAIL OTP for ${escaped}.*?:\\s*(\\d{6})`, "i").exec(lines[i]);
+    if (m) return m[1];
+  }
+  throw new Error(`Could not find dev email OTP for ${email}`);
+}
+
 async function runAxeAudit(page: Page) {
   const axePath = process.env.AXE_CORE_PATH || "/tmp/axe.min.js";
   if (!fs.existsSync(axePath)) return;
@@ -130,8 +144,9 @@ test("Verified buyer password login, Add to Bulk Cart, Checkout, Live Tracking &
   await expect(page.getByText(/Order Placed/i)).toBeVisible();
 });
 
-test("Self-Signup -> OTP -> Forgot Password -> Password Reset invalidates old session", async ({ page, request }) => {
+test("Self-Signup -> Phone & Email OTP -> Forgot Password -> Password Reset invalidates old session", async ({ page, request }) => {
   const uniquePhone = `9849${String(Math.floor(100000 + Math.random() * 899999))}`;
+  const uniqueEmail = `buyer.${uniquePhone}@himagiri.example`;
   await page.goto("/signup");
   await page.getByPlaceholder("9841000099").fill(uniquePhone);
   const otpReq1 = page.waitForResponse(
@@ -140,14 +155,24 @@ test("Self-Signup -> OTP -> Forgot Password -> Password Reset invalidates old se
   await page.getByRole("button", { name: "Send OTP" }).click();
   expect((await otpReq1).status()).toBe(202);
 
+  await page.getByPlaceholder("orders@company.com").fill(uniqueEmail);
+  const emailOtpReq = page.waitForResponse(
+    (res) => res.url().includes("/auth/email/request") && res.request().method() === "POST",
+  );
+  await page.getByRole("button", { name: /Send Mail Code/i }).click();
+  expect((await emailOtpReq).status()).toBe(202);
+
   const signupOtp = readLatestOtp(uniquePhone);
-  await page.getByPlaceholder("123456").fill(signupOtp);
+  const signupEmailOtp = readLatestEmailOtp(uniqueEmail);
+  await page.getByPlaceholder("Phone OTP (6 digits)").fill(signupOtp);
+  await page.getByPlaceholder("Email code (6 digits)").fill(signupEmailOtp);
   await page.getByPlaceholder("Minimum 8 characters").fill("E2ePass#2082");
   await page.getByRole("button", { name: /Verify & Continue/i }).click();
 
   await page.getByPlaceholder(/Kalanki Hardware/i).fill(`E2E Buyer ${uniquePhone}`);
   await page.getByRole("button", { name: /Complete Registration/i }).click();
   await expect(page).toHaveURL(/\/dashboard/, { timeout: 15_000 });
+  await expect(page.getByText(`Verified Mail: ${uniqueEmail}`)).toBeVisible({ timeout: 10_000 });
 
   // Capture current session token, sign out -> Forgot Password -> Reset -> verify old session rejected & new password works
   const oldToken = await page.evaluate(() => {

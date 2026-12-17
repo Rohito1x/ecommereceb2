@@ -8,6 +8,51 @@ from app.core.nepali import normalize_digits
 
 PHONE_RE = r"^\d{9,10}$"
 PAN_RE = r"^\d{9}$"
+EMAIL_RE = r"^[^@\s]+@[^@\s]+\.[^@\s]+$"
+
+
+def _normalize_email(v: str) -> str:
+    s = v.strip().lower()
+    if len(s) > 254 or not re.match(EMAIL_RE, s):
+        raise ValueError("invalid email address")
+    return s
+
+
+class EmailOtpRequestIn(BaseModel):
+    email: str
+    purpose: Literal["signup", "verify_email"] = "signup"
+
+    @field_validator("email")
+    @classmethod
+    def _email(cls, v: str) -> str:
+        return _normalize_email(v)
+
+
+class EmailOtpVerifyIn(BaseModel):
+    email: str
+    code: str
+
+    @field_validator("email")
+    @classmethod
+    def _email(cls, v: str) -> str:
+        return _normalize_email(v)
+
+    @field_validator("code")
+    @classmethod
+    def _code(cls, v: str) -> str:
+        v = normalize_digits(v)
+        if not re.match(r"^\d{6}$", v):
+            raise ValueError("code must be 6 digits")
+        return v
+
+
+class EmailOtpVerifyTokenIn(EmailOtpVerifyIn):
+    purpose: Literal["signup", "verify_email"] = "signup"
+
+
+class EmailVerificationTokenOut(BaseModel):
+    email_verification_token: str
+    expires_in_seconds: int = 900
 
 
 class OtpRequest(BaseModel):
@@ -49,6 +94,9 @@ class SignupIn(BaseModel):
     phone: str
     otp_verification_token: str | None = None
     otp_code: str | None = None
+    email: str | None = None
+    email_verification_token: str | None = None
+    email_otp_code: str | None = None
     password: str
     business_name: str
     full_name: str = ""
@@ -57,6 +105,23 @@ class SignupIn(BaseModel):
     trade_hub_slug: str | None = None
     pan: str | None = None
     vat_registered: bool = False
+
+    @field_validator("email")
+    @classmethod
+    def _email(cls, v: str | None) -> str | None:
+        if v is None or not v.strip():
+            return None
+        return _normalize_email(v)
+
+    @field_validator("email_otp_code")
+    @classmethod
+    def _email_code(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        v = normalize_digits(v)
+        if not re.match(r"^\d{6}$", v):
+            raise ValueError("email_otp_code must be 6 digits")
+        return v
 
     @field_validator("phone")
     @classmethod
@@ -107,6 +172,8 @@ class SignupIn(BaseModel):
     def _require_verification(self) -> "SignupIn":
         if not self.otp_verification_token and not self.otp_code:
             raise ValueError("otp_verification_token or otp_code is required")
+        if self.email is not None and not self.email_verification_token and not self.email_otp_code:
+            raise ValueError("email must be verified with email_verification_token or email_otp_code")
         return self
 
 
@@ -286,6 +353,8 @@ class UserOut(BaseModel):
     phone: str
     full_name: str
     role: str
+    email: str | None = None
+    email_verified_at: str | None = None
 
 
 class LoginOut(BaseModel):

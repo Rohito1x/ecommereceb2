@@ -9,7 +9,7 @@ import { Button, ErrorNote, Field, Input, KpiTile, Note, Section, StateBadge } f
 import { api } from "@/lib/api";
 import type { BuyerAddress, DashboardData } from "@/lib/marketplace";
 import { normalizePhone } from "@/lib/phone";
-import { useSession } from "@/lib/session";
+import { saveSession, type SessionUser, useSession } from "@/lib/session";
 
 export default function CustomerDashboardPage() {
   const session = useSession();
@@ -22,6 +22,11 @@ export default function CustomerDashboardPage() {
   const [error, setError] = useState<string | null>(null);
   const [okMsg, setOkMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+
+  // Email verification form (for legacy phone-only accounts)
+  const [verifyEmailAddr, setVerifyEmailAddr] = useState("");
+  const [emailOtpSent, setEmailOtpSent] = useState(false);
+  const [emailOtpCode, setEmailOtpCode] = useState("");
 
   // Add address form
   const [label, setLabel] = useState("");
@@ -142,6 +147,54 @@ export default function CustomerDashboardPage() {
     }
   }
 
+  async function sendDashboardEmailOtp(e: React.FormEvent) {
+    e.preventDefault();
+    const norm = verifyEmailAddr.trim().toLowerCase();
+    if (!norm || !norm.includes("@")) {
+      setError("Enter a valid email address.");
+      return;
+    }
+    setBusy("email-req");
+    setError(null);
+    setOkMsg(null);
+    try {
+      await api("/auth/email/request", {
+        method: "POST",
+        body: { email: norm, purpose: "verify_email" },
+      });
+      setEmailOtpSent(true);
+      setOkMsg(`Verification code sent to ${norm}.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function confirmDashboardEmailOtp(e: React.FormEvent) {
+    e.preventDefault();
+    if (!token || !session) return;
+    const norm = verifyEmailAddr.trim().toLowerCase();
+    setBusy("email-verify");
+    setError(null);
+    setOkMsg(null);
+    try {
+      const updatedUser = await api<SessionUser>("/auth/email/verify", {
+        method: "POST",
+        token,
+        body: { email: norm, code: emailOtpCode },
+      });
+      saveSession({ ...session, user: updatedUser });
+      setEmailOtpSent(false);
+      setEmailOtpCode("");
+      setOkMsg(`Verified email ${updatedUser.email || norm}.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(null);
+    }
+  }
+
   if (!session) {
     return (
       <div className="card card-body max-w-md mx-auto space-y-3 text-center">
@@ -169,6 +222,11 @@ export default function CustomerDashboardPage() {
             <span className={`badge ${dash.kyc_status === "verified" ? "badge-confirmed" : "badge-draft"}`}>
               KYC: {dash.kyc_status}
             </span>
+            {session.user.email && session.user.email_verified_at ? (
+              <span className="badge border-ledger/40 bg-ledger/10 text-ledger">
+                Verified Mail: {session.user.email}
+              </span>
+            ) : null}
           </div>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -190,6 +248,47 @@ export default function CustomerDashboardPage() {
         <Note tone="error">
           PAN KYC status is <strong>{dash.kyc_status}</strong>. Admin KYC verification unlocks exact wholesale slab rates and checkout.
         </Note>
+      ) : null}
+      {!session.user.email_verified_at ? (
+        <div className="card card-body space-y-3 border-sindoor/30 bg-cream/40">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <p className="text-xs font-semibold text-ink">Verify Business Email (Brevo)</p>
+              <p className="text-xs text-ink/65">
+                Link and verify a business mail ID for order &amp; security notifications.
+              </p>
+            </div>
+          </div>
+          <form onSubmit={sendDashboardEmailOtp} className="flex flex-wrap items-center gap-2">
+            <Input
+              type="email"
+              value={verifyEmailAddr}
+              onChange={(e) => setVerifyEmailAddr(e.target.value)}
+              placeholder="billing@company.com"
+              className="max-w-xs"
+              required
+            />
+            <Button type="submit" disabled={busy !== null}>
+              {busy === "email-req" ? "Sending..." : emailOtpSent ? "Resend Code" : "Send Verification Mail"}
+            </Button>
+          </form>
+          {emailOtpSent ? (
+            <form onSubmit={confirmDashboardEmailOtp} className="flex flex-wrap items-center gap-2">
+              <Input
+                inputMode="numeric"
+                maxLength={6}
+                value={emailOtpCode}
+                onChange={(e) => setEmailOtpCode(e.target.value)}
+                placeholder="6-digit Email Code"
+                className="max-w-[180px]"
+                required
+              />
+              <Button type="submit" variant="primary" disabled={busy !== null}>
+                {busy === "email-verify" ? "Verifying..." : "Verify Email"}
+              </Button>
+            </form>
+          ) : null}
+        </div>
       ) : null}
       <ErrorNote error={error} />
       {okMsg ? <Note tone="ok">{okMsg}</Note> : null}

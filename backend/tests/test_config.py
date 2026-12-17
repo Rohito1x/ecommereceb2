@@ -84,3 +84,30 @@ def test_otp_provider_must_be_known_and_configured(monkeypatch):
     monkeypatch.setattr(settings, "whatsapp_access_token", "")
     with pytest.raises(RuntimeError, match="WHATSAPP_ACCESS_TOKEN"):
         validate_startup_settings()
+
+
+def test_email_otp_provider_validation_and_prod_placeholder_rejection(monkeypatch):
+    import pytest
+
+    from app.core.config import settings, validate_startup_settings
+
+    monkeypatch.setattr(settings, "email_otp_provider", "carrier-pigeon")
+    with pytest.raises(RuntimeError, match="dev\\|brevo"):
+        validate_startup_settings()
+
+    monkeypatch.setattr(settings, "email_otp_provider", "brevo")
+    monkeypatch.setattr(settings, "brevo_api_key", "")
+    monkeypatch.setattr(settings, "brevo_sender_email", "")
+    with pytest.raises(RuntimeError, match="HIMAGIRI_BREVO_API_KEY"):
+        validate_startup_settings()
+
+    monkeypatch.setattr(settings, "brevo_api_key", "change-me-brevo")
+    monkeypatch.setattr(settings, "brevo_sender_email", "noreply@himagiri.np")
+    monkeypatch.setattr(settings, "env", "prod")
+    monkeypatch.setattr(settings, "otp_secret", "a-real-production-secret")
+    monkeypatch.setattr(settings, "cors_origins", "https://ecommereceb2.vercel.app")
+    with pytest.raises(RuntimeError, match="HIMAGIRI_BREVO_API_KEY"):
+        validate_startup_settings()
+
+    monkeypatch.setattr(settings, "brevo_api_key", "xkeysib-real-key-123")
+    validate_startup_settings()

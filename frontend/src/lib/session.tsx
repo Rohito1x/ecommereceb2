@@ -8,6 +8,8 @@ export type SessionUser = {
   phone: string;
   full_name: string;
   role: string;
+  email?: string | null;
+  email_verified_at?: string | null;
 };
 
 export type SessionTenant = {

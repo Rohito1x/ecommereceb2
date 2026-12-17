@@ -23,6 +23,11 @@ class Settings(BaseSettings):
     otp_provider: str = "dev"
     sparrow_sms_token: str = ""
     sparrow_sms_from: str = ""
+    # Email OTP delivery channel via Brevo transactional API: dev | brevo
+    email_otp_provider: str = "dev"
+    brevo_api_key: str = ""
+    brevo_sender_email: str = ""
+    brevo_sender_name: str = "Himagiri B2B"
     # outbox worker (Postgres-only, no Redis/Kafka/Celery)
     outbox_batch: int = 20
     outbox_max_attempts: int = 5
@@ -84,6 +89,17 @@ def validate_startup_settings() -> None:
         raise RuntimeError(
             "HIMAGIRI_OTP_PROVIDER=whatsapp requires HIMAGIRI_WHATSAPP_ACCESS_TOKEN"
         )
+    if settings.email_otp_provider not in ("dev", "brevo"):
+        raise RuntimeError(
+            f"HIMAGIRI_EMAIL_OTP_PROVIDER must be dev|brevo, got {settings.email_otp_provider!r}"
+        )
+    if settings.email_otp_provider == "brevo" and not (
+        settings.brevo_api_key and settings.brevo_sender_email
+    ):
+        raise RuntimeError(
+            "HIMAGIRI_EMAIL_OTP_PROVIDER=brevo requires HIMAGIRI_BREVO_API_KEY and "
+            "HIMAGIRI_BREVO_SENDER_EMAIL"
+        )
     if settings.env == "prod":
         if (
             not settings.otp_secret.strip()
@@ -103,6 +119,7 @@ def validate_startup_settings() -> None:
             ("HIMAGIRI_FONEPAY_SECRET_KEY", settings.fonepay_secret_key),
             ("HIMAGIRI_ESEWA_SECRET_KEY", settings.esewa_secret_key),
             ("HIMAGIRI_S3_SECRET_ACCESS_KEY", settings.s3_secret_access_key),
+            ("HIMAGIRI_BREVO_API_KEY", settings.brevo_api_key),
         ):
             if val.strip().startswith("change-me"):
                 raise RuntimeError(

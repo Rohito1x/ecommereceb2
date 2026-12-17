@@ -19,6 +19,12 @@ export default function SignupPage() {
   const [otpSent, setOtpSent] = useState(false);
   const [code, setCode] = useState("");
   const [otpToken, setOtpToken] = useState("");
+
+  const [email, setEmail] = useState("");
+  const [emailOtpSent, setEmailOtpSent] = useState(false);
+  const [emailCode, setEmailCode] = useState("");
+  const [emailToken, setEmailToken] = useState("");
+
   const [password, setPassword] = useState("");
 
   const [role, setRole] = useState<"buyer" | "seller" | "both">("buyer");
@@ -28,7 +34,8 @@ export default function SignupPage() {
   const [pan, setPan] = useState("");
   const [vatRegistered, setVatRegistered] = useState(false);
 
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [infoMsg, setInfoMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -40,48 +47,100 @@ export default function SignupPage() {
       .catch(() => {});
   }, []);
 
-  async function sendOtp(e: React.FormEvent) {
+  async function sendPhoneOtp(e: React.FormEvent) {
     e.preventDefault();
-    setBusy(true);
+    setBusy("phone-otp");
     setError(null);
+    setInfoMsg(null);
     try {
       await api("/auth/otp/request", {
         method: "POST",
         body: { phone: normalizePhone(phone), purpose: "signup" },
       });
+      setOtpToken("");
       setOtpSent(true);
+      setInfoMsg(`Phone OTP sent for ${normalizePhone(phone)}.`);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setBusy(false);
+      setBusy(null);
+    }
+  }
+
+  async function sendEmailOtp(e: React.FormEvent) {
+    e.preventDefault();
+    const normEmail = email.trim().toLowerCase();
+    if (!normEmail || !normEmail.includes("@")) {
+      setError("Enter a valid business email address.");
+      return;
+    }
+    setBusy("email-otp");
+    setError(null);
+    setInfoMsg(null);
+    try {
+      await api("/auth/email/request", {
+        method: "POST",
+        body: { email: normEmail, purpose: "signup" },
+      });
+      setEmailToken("");
+      setEmailOtpSent(true);
+      setInfoMsg(`Verification code sent to ${normEmail}.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(null);
     }
   }
 
   async function verifyStepOne(e: React.FormEvent) {
     e.preventDefault();
+    const normPhone = normalizePhone(phone);
+    const normEmail = email.trim().toLowerCase();
+    if (!otpSent && !otpToken) {
+      setError("Send and enter the 6-digit phone OTP first.");
+      return;
+    }
+    if (!emailOtpSent && !emailToken) {
+      setError("Send and enter the 6-digit email verification code first.");
+      return;
+    }
     if (password.length < 8) {
       setError("Password must be at least 8 characters.");
       return;
     }
-    setBusy(true);
+    setBusy("verify");
     setError(null);
+    setInfoMsg(null);
     try {
-      const res = await api<{ otp_verification_token: string }>("/auth/otp/verify-token", {
-        method: "POST",
-        body: { phone: normalizePhone(phone), code, purpose: "signup" },
-      });
-      setOtpToken(res.otp_verification_token);
+      let nextOtpTok = otpToken;
+      if (!nextOtpTok) {
+        const res = await api<{ otp_verification_token: string }>("/auth/otp/verify-token", {
+          method: "POST",
+          body: { phone: normPhone, code, purpose: "signup" },
+        });
+        nextOtpTok = res.otp_verification_token;
+        setOtpToken(nextOtpTok);
+      }
+      let nextEmailTok = emailToken;
+      if (!nextEmailTok) {
+        const emailRes = await api<{ email_verification_token: string }>("/auth/email/verify-token", {
+          method: "POST",
+          body: { email: normEmail, code: emailCode, purpose: "signup" },
+        });
+        nextEmailTok = emailRes.email_verification_token;
+        setEmailToken(nextEmailTok);
+      }
       setStep(2);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setBusy(false);
+      setBusy(null);
     }
   }
 
   async function completeSignup(e: React.FormEvent) {
     e.preventDefault();
-    setBusy(true);
+    setBusy("signup");
     setError(null);
     try {
       const out = await api<Session>("/auth/signup", {
@@ -89,6 +148,8 @@ export default function SignupPage() {
         body: {
           phone: normalizePhone(phone),
           otp_verification_token: otpToken,
+          email: email.trim().toLowerCase(),
+          email_verification_token: emailToken,
           password,
           business_name: businessName,
           full_name: fullName,
@@ -103,7 +164,7 @@ export default function SignupPage() {
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setBusy(false);
+      setBusy(null);
     }
   }
 
@@ -119,7 +180,7 @@ export default function SignupPage() {
 
       <div className="flex items-center gap-2 text-xs">
         <span className={`badge ${step === 1 ? "border-sindoor bg-sindoor/10 text-sindoor" : "border-ledger/40 text-ledger"}`}>
-          1. Account &amp; OTP
+          1. Phone, Email &amp; Password
         </span>
         <span className="text-ink/30">→</span>
         <span className={`badge ${step === 2 ? "border-sindoor bg-sindoor/10 text-sindoor" : "border-rule text-ink/50"}`}>
@@ -128,39 +189,84 @@ export default function SignupPage() {
       </div>
 
       <ErrorNote error={error} />
+      {infoMsg ? <Note tone="ok">{infoMsg}</Note> : null}
 
       {step === 1 ? (
         <div className="card card-body space-y-4">
-          <form onSubmit={sendOtp} className="space-y-3">
+          <form onSubmit={sendPhoneOtp} className="space-y-3">
             <Field label="Business Phone" hint="9–10 digits; Devanagari digits accepted.">
               <div className="flex gap-2">
                 <Input
                   inputMode="tel"
                   value={phone}
-                  onChange={(e) => setPhone(e.target.value)}
+                  onChange={(e) => {
+                    setPhone(e.target.value);
+                    setOtpToken("");
+                  }}
                   placeholder="9841000099"
                   required
                 />
-                <Button type="submit" disabled={busy} className="shrink-0 whitespace-nowrap">
-                  {otpSent ? "Resend" : "Send OTP"}
+                <Button type="submit" disabled={busy !== null} className="shrink-0 whitespace-nowrap">
+                  {busy === "phone-otp" ? "Sending..." : otpSent ? "Resend OTP" : "Send OTP"}
                 </Button>
               </div>
             </Field>
           </form>
 
-          {otpSent ? (
-            <form onSubmit={verifyStepOne} className="space-y-4 border-t border-rule pt-4">
-              <Note>Enter the 6-digit OTP issued for {phone} and choose a password (min 8 chars).</Note>
-              <Field label="6-digit OTP">
+          <form onSubmit={sendEmailOtp} className="space-y-3 border-t border-rule pt-3">
+            <Field label="Business Email (Mail ID)" hint="Used for account verification & order alerts.">
+              <div className="flex gap-2">
                 <Input
-                  inputMode="numeric"
-                  maxLength={6}
-                  value={code}
-                  onChange={(e) => setCode(e.target.value)}
-                  placeholder="123456"
+                  type="email"
+                  value={email}
+                  onChange={(e) => {
+                    setEmail(e.target.value);
+                    setEmailToken("");
+                  }}
+                  placeholder="orders@company.com"
                   required
                 />
-              </Field>
+                <Button type="submit" disabled={busy !== null} className="shrink-0 whitespace-nowrap">
+                  {busy === "email-otp" ? "Sending..." : emailOtpSent ? "Resend Mail" : "Send Mail Code"}
+                </Button>
+              </div>
+            </Field>
+          </form>
+
+          {otpSent || emailOtpSent ? (
+            <form onSubmit={verifyStepOne} className="space-y-4 border-t border-rule pt-4">
+              {otpSent ? (
+                <Field label="6-digit Phone OTP" hint={otpToken ? "Phone verified." : undefined}>
+                  <Input
+                    inputMode="numeric"
+                    maxLength={6}
+                    value={code}
+                    onChange={(e) => {
+                      setCode(e.target.value);
+                      setOtpToken("");
+                    }}
+                    placeholder="Phone OTP (6 digits)"
+                    required
+                  />
+                </Field>
+              ) : null}
+
+              {emailOtpSent ? (
+                <Field label="6-digit Email Code" hint={emailToken ? "Email verified." : undefined}>
+                  <Input
+                    inputMode="numeric"
+                    maxLength={6}
+                    value={emailCode}
+                    onChange={(e) => {
+                      setEmailCode(e.target.value);
+                      setEmailToken("");
+                    }}
+                    placeholder="Email code (6 digits)"
+                    required
+                  />
+                </Field>
+              ) : null}
+
               <Field label="Password">
                 <Input
                   type="password"
@@ -171,14 +277,31 @@ export default function SignupPage() {
                   required
                 />
               </Field>
-              <Button type="submit" variant="primary" className="w-full" disabled={busy}>
-                {busy ? "Verifying..." : "Verify & Continue →"}
+              <Button
+                type="submit"
+                variant="primary"
+                className="w-full"
+                disabled={busy !== null || !otpSent || !emailOtpSent}
+              >
+                {busy === "verify" ? "Verifying..." : "Verify & Continue →"}
               </Button>
             </form>
           ) : null}
         </div>
       ) : (
         <form onSubmit={completeSignup} className="card card-body space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-ledger/30 bg-ledger/5 px-3 py-2 text-xs text-ink/80">
+            <span>
+              Verified: <strong>{normalizePhone(phone)}</strong> · <strong>{email.trim().toLowerCase()}</strong>
+            </span>
+            <button
+              type="button"
+              onClick={() => setStep(1)}
+              className="link text-xs font-medium"
+            >
+              Change
+            </button>
+          </div>
           <Field label="Account Role">
             <Select value={role} onChange={(e) => setRole(e.target.value as "buyer" | "seller" | "both")}>
               <option value="buyer">Buyer (Wholesale Dealer / Contractor)</option>
@@ -227,8 +350,8 @@ export default function SignupPage() {
             />
             <span>VAT registered business</span>
           </label>
-          <Button type="submit" variant="primary" className="w-full" disabled={busy}>
-            {busy ? "Creating Account..." : "Complete Registration"}
+          <Button type="submit" variant="primary" className="w-full" disabled={busy !== null}>
+            {busy === "signup" ? "Creating Account..." : "Complete Registration"}
           </Button>
         </form>
       )}

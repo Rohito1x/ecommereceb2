@@ -10,7 +10,7 @@ import logging
 import re
 import secrets
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from fastapi import Depends, Header, HTTPException
@@ -23,6 +23,8 @@ from app.core.db import get_db, set_admin_guc, set_tenant_guc
 from app.core.timeutil import utcnow
 from app.modules.identity.models import (
     AuthLoginAttempt,
+    EmailOtpCode,
+    EmailVerificationToken,
     OtpCode,
     PurposeToken,
     SellerContract,
@@ -80,10 +82,191 @@ class UserContext:
     phone: str
     full_name: str
     role: str
+    email: str | None = None
+    email_verified_at: datetime | None = None
 
     @property
     def is_admin(self) -> bool:
         return self.role == "platform_admin"
+
+
+def log_dev_email_otp(email: str, purpose: str, code: str) -> None:
+    if settings.env == "dev" and settings.dev_log_otp:
+        logger.warning("DEV ONLY — EMAIL OTP for %s (%s): %s", email, purpose, code)
+        if settings.dev_otp_log_file:
+            path = Path(settings.dev_otp_log_file)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a", encoding="utf-8") as fh:
+                fh.write(f"{utcnow().isoformat()} {email} {purpose} {code}\n")
+
+
+def hash_email_otp(email: str, code: str) -> str:
+    return hmac.new(
+        settings.otp_secret.encode(), f"email:{email}:{code}".encode(), hashlib.sha256
+    ).hexdigest()
+
+
+def deliver_email_otp(email: str, code: str, purpose: str) -> None:
+    from app.modules.identity.email_providers import get_email_otp_provider
+
+    try:
+        get_email_otp_provider().send_email_otp(email, code, purpose)
+    except Exception:
+        logger.exception("Email OTP delivery failed (%s)", purpose)
+        raise HTTPException(
+            status_code=502, detail="email verification delivery failed, try again"
+        ) from None
+
+
+def issue_email_otp(db: Session, email: str, purpose: str = "signup") -> None:
+    if purpose not in ("signup", "verify_email", "password_reset"):
+        raise HTTPException(status_code=422, detail="invalid email verification purpose")
+    norm_email = email.strip().lower()
+    db.execute(
+        text(
+            "DELETE FROM email_otp_codes WHERE expires_at <= now() "
+            "AND created_at <= now() - interval '1 hour'"
+        )
+    )
+    db.execute(text("DELETE FROM email_verification_tokens WHERE expires_at <= now()"))
+    recent = db.scalar(
+        select(func.count()).select_from(EmailOtpCode).where(
+            EmailOtpCode.email == norm_email,
+            EmailOtpCode.created_at > utcnow() - timedelta(hours=1),
+        )
+    )
+    if recent >= settings.otp_hourly_limit:
+        raise HTTPException(status_code=429, detail="email verification rate limit exceeded, try later")
+    code = generate_otp()
+    db.add(
+        EmailOtpCode(
+            email=norm_email,
+            code_hash=hash_email_otp(norm_email, code),
+            purpose=purpose,
+            expires_at=utcnow() + timedelta(minutes=settings.otp_expire_minutes),
+            created_at=utcnow(),
+        )
+    )
+    db.commit()
+    log_dev_email_otp(norm_email, purpose, code)
+    deliver_email_otp(norm_email, code, purpose)
+
+
+def _consume_matching_email_otp(db: Session, email: str, code: str, purpose: str) -> None:
+    norm_email = email.strip().lower()
+    otp = db.scalar(
+        select(EmailOtpCode)
+        .where(
+            EmailOtpCode.email == norm_email,
+            EmailOtpCode.purpose == purpose,
+            EmailOtpCode.consumed_at.is_(None),
+            EmailOtpCode.expires_at > utcnow(),
+        )
+        .order_by(EmailOtpCode.id.desc())
+    )
+    if otp is None or not hmac.compare_digest(otp.code_hash, hash_email_otp(norm_email, code)):
+        if otp is not None:
+            db.execute(
+                text(
+                    "UPDATE email_otp_codes SET verify_attempts = verify_attempts + 1, "
+                    "consumed_at = CASE WHEN verify_attempts + 1 >= :max THEN now() "
+                    "ELSE consumed_at END "
+                    "WHERE id = :id AND consumed_at IS NULL"
+                ),
+                {"max": settings.otp_max_verify_attempts, "id": otp.id},
+            )
+            db.commit()
+        raise HTTPException(status_code=401, detail="invalid email or code")
+    consumed = db.execute(
+        text(
+            "UPDATE email_otp_codes SET consumed_at = now() "
+            "WHERE id = :id AND consumed_at IS NULL RETURNING id"
+        ),
+        {"id": otp.id},
+    ).fetchone()
+    if consumed is None:
+        raise HTTPException(status_code=401, detail="invalid email or code")
+
+
+def verify_email_otp_for_purpose(db: Session, email: str, code: str, purpose: str = "signup") -> str:
+    if purpose not in ("signup", "verify_email"):
+        raise HTTPException(status_code=422, detail="invalid verification purpose")
+    norm_email = email.strip().lower()
+    _consume_matching_email_otp(db, norm_email, code, purpose)
+    token = secrets.token_urlsafe(48)
+    db.add(
+        EmailVerificationToken(
+            token=token,
+            email=norm_email,
+            purpose=purpose,
+            expires_at=utcnow() + timedelta(minutes=15),
+            created_at=utcnow(),
+        )
+    )
+    db.commit()
+    return token
+
+
+def consume_email_verification_token(db: Session, email: str, token: str, purpose: str) -> None:
+    norm_email = email.strip().lower()
+    row = db.execute(
+        text(
+            "UPDATE email_verification_tokens SET consumed_at = now() "
+            "WHERE token = :t AND email = :e AND purpose = :purpose "
+            "AND consumed_at IS NULL AND expires_at > now() RETURNING token"
+        ),
+        {"t": token, "e": norm_email, "purpose": purpose},
+    ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=401, detail="invalid or expired email verification token")
+
+
+def verify_user_email_code(
+    db: Session, *, ctx: UserContext, email: str, code: str
+) -> UserContext:
+    norm_email = email.strip().lower()
+    _consume_matching_email_otp(db, norm_email, code, "verify_email")
+    try:
+        row = db.execute(
+            text(
+                "SELECT id, tenant_id, phone, full_name, role, email, email_verified_at "
+                "FROM auth_mark_email_verified(:uid, :e)"
+            ),
+            {"uid": ctx.user_id, "e": norm_email},
+        ).fetchone()
+    except IntegrityError as e:
+        db.rollback()
+        diag = getattr(getattr(e, "orig", None), "diag", None)
+        if diag is not None and getattr(diag, "constraint_name", None) == "uq_users_email":
+            raise HTTPException(status_code=409, detail="email already registered") from None
+        raise HTTPException(status_code=409, detail="email already registered") from None
+    if row is None:
+        raise HTTPException(status_code=404, detail="user not found")
+    if ctx.tenant_id is not None:
+        from app.modules.marketplace.models import AuditLog
+
+        set_tenant_guc(db, ctx.tenant_id)
+        db.add(
+            AuditLog(
+                actor_user_id=ctx.user_id,
+                actor_tenant_id=ctx.tenant_id,
+                action="auth.email_verified",
+                target_type="user",
+                target_id=ctx.user_id,
+                detail_json={"email_domain": norm_email.split("@")[-1]},
+                created_at=utcnow(),
+            )
+        )
+    db.commit()
+    return UserContext(
+        user_id=row[0],
+        tenant_id=row[1],
+        phone=row[2],
+        full_name=row[3],
+        role=row[4],
+        email=row[5],
+        email_verified_at=row[6],
+    )
 
 
 def issue_otp(db: Session, phone: str, purpose: str = "login") -> None:
@@ -196,7 +379,7 @@ def authenticate_password(db: Session, phone: str, password: str) -> tuple[str, 
 
     user_row = db.execute(
         text(
-            "SELECT id, tenant_id, phone, full_name, role, password_hash "
+            "SELECT id, tenant_id, phone, full_name, role, password_hash, email, email_verified_at "
             "FROM find_user_auth_by_phone(:p)"
         ),
         {"p": phone},
@@ -247,6 +430,8 @@ def authenticate_password(db: Session, phone: str, password: str) -> tuple[str, 
         phone=user_row[2],
         full_name=user_row[3],
         role=user_row[4],
+        email=user_row[6],
+        email_verified_at=user_row[7],
     )
 
 
@@ -310,6 +495,9 @@ def signup_business(
     vat_registered: bool,
     otp_verification_token: str | None = None,
     otp_code: str | None = None,
+    email: str | None = None,
+    email_verification_token: str | None = None,
+    email_otp_code: str | None = None,
 ) -> tuple[str, UserContext]:
     if otp_verification_token:
         consume_purpose_token(db, phone, otp_verification_token, "signup")
@@ -317,6 +505,18 @@ def signup_business(
         _consume_matching_otp(db, phone, otp_code, "signup")
     else:
         raise HTTPException(status_code=422, detail="otp_verification_token or otp_code is required")
+
+    norm_email: str | None = None
+    email_verified_at = None
+    if email is not None and email.strip():
+        norm_email = email.strip().lower()
+        if email_verification_token:
+            consume_email_verification_token(db, norm_email, email_verification_token, "signup")
+        elif email_otp_code:
+            _consume_matching_email_otp(db, norm_email, email_otp_code, "signup")
+        else:
+            raise HTTPException(status_code=422, detail="email verification proof required")
+        email_verified_at = utcnow()
 
     resolved_hub_id = trade_hub_id
     if resolved_hub_id is None and trade_hub_slug:
@@ -333,7 +533,7 @@ def signup_business(
         row = db.execute(
             text(
                 "SELECT tenant_id, user_id, seller_slug FROM auth_signup_create("
-                ":phone, :pw, :bname, :fname, :role, :hub, :pan, :vat, :slug)"
+                ":phone, :pw, :bname, :fname, :role, :hub, :pan, :vat, :slug, :email, :evat)"
             ),
             {
                 "phone": phone,
@@ -345,13 +545,18 @@ def signup_business(
                 "pan": pan,
                 "vat": vat_registered,
                 "slug": base_slug,
+                "email": norm_email,
+                "evat": email_verified_at,
             },
         ).fetchone()
     except IntegrityError as e:
         db.rollback()
         diag = getattr(getattr(e, "orig", None), "diag", None)
-        if diag is not None and getattr(diag, "constraint_name", None) == "uq_tenants_pan":
+        cname = getattr(diag, "constraint_name", None) if diag is not None else None
+        if cname == "uq_tenants_pan":
             raise HTTPException(status_code=409, detail="PAN already registered") from None
+        if cname == "uq_users_email":
+            raise HTTPException(status_code=409, detail="email already registered") from None
         raise HTTPException(status_code=409, detail="phone already registered") from None
 
     tenant_id, user_id, _ = int(row[0]), int(row[1]), row[2]
@@ -376,7 +581,7 @@ def signup_business(
             action="auth.signup",
             target_type="tenant",
             target_id=tenant_id,
-            detail_json={"role": role, "has_pan": pan is not None},
+            detail_json={"role": role, "has_pan": pan is not None, "has_verified_email": norm_email is not None},
             created_at=now,
         )
     )
@@ -387,12 +592,18 @@ def signup_business(
         phone=phone,
         full_name=full_name.strip(),
         role="owner",
+        email=norm_email,
+        email_verified_at=email_verified_at,
     )
 
 
 def verify_otp(db: Session, phone: str, code: str) -> tuple[str, UserContext]:
     user_row = db.execute(
-        text("SELECT id, tenant_id, phone, full_name, role FROM find_user_by_phone(:p)"), {"p": phone}
+        text(
+            "SELECT id, tenant_id, phone, full_name, role, email, email_verified_at "
+            "FROM find_user_by_phone(:p)"
+        ),
+        {"p": phone},
     ).fetchone()
     if user_row is None:
         # No user-existence leak: same error as a wrong code.
@@ -412,6 +623,7 @@ def verify_otp(db: Session, phone: str, code: str) -> tuple[str, UserContext]:
     return token, UserContext(
         user_id=user_row[0], tenant_id=user_row[1], phone=user_row[2],
         full_name=user_row[3], role=user_row[4],
+        email=user_row[5], email_verified_at=user_row[6],
     )
 
 
@@ -425,12 +637,23 @@ def get_current_user(
     if st is None or st.revoked_at is not None or st.expires_at <= utcnow():
         raise HTTPException(status_code=401, detail="invalid or expired token")
     row = db.execute(
-        text("SELECT tenant_id, phone, full_name, role, password_changed_at FROM find_user_by_id(:i)"),
+        text(
+            "SELECT tenant_id, phone, full_name, role, password_changed_at, email, email_verified_at "
+            "FROM find_user_by_id(:i)"
+        ),
         {"i": st.user_id},
     ).fetchone()
     if row is None or (row[4] is not None and st.created_at < row[4]):
         raise HTTPException(status_code=401, detail="invalid or expired token")
-    ctx = UserContext(user_id=st.user_id, tenant_id=row[0], phone=row[1], full_name=row[2], role=row[3])
+    ctx = UserContext(
+        user_id=st.user_id,
+        tenant_id=row[0],
+        phone=row[1],
+        full_name=row[2],
+        role=row[3],
+        email=row[5],
+        email_verified_at=row[6],
+    )
     # Bind the request's DB session to the tenant for RLS. Transaction-local:
     # cleared at commit/rollback, never leaks across pooled connections.
     if ctx.is_admin:
