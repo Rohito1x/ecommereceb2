@@ -45,10 +45,18 @@ export default function LoginPage() {
     setBusy(true);
     setError(null);
     try {
-      await api("/auth/otp/request", {
-        method: "POST",
-        body: { phone: normalizePhone(phone) },
-      });
+      const raw = phone.trim();
+      if (raw.includes("@")) {
+        await api("/auth/email/request", {
+          method: "POST",
+          body: { email: raw.toLowerCase(), purpose: "login" },
+        });
+      } else {
+        await api("/auth/otp/request", {
+          method: "POST",
+          body: { phone: normalizePhone(raw) },
+        });
+      }
       setStep("code");
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -62,11 +70,19 @@ export default function LoginPage() {
     setBusy(true);
     setError(null);
     try {
-      const out = await api<Session>("/auth/otp/verify", {
-        method: "POST",
-        body: { phone: normalizePhone(phone), code },
-      });
+      const raw = phone.trim();
+      const out = raw.includes("@")
+        ? await api<Session>("/auth/email/login", {
+            method: "POST",
+            body: { email: raw.toLowerCase(), code },
+          })
+        : await api<Session>("/auth/otp/verify", {
+            method: "POST",
+            body: { phone: normalizePhone(raw), code },
+          });
       saveSession(out);
+      setCode("");
+      setStep("phone");
       router.push(out.user.role === "platform_admin" ? "/admin" : "/");
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -80,11 +96,16 @@ export default function LoginPage() {
     setBusy(true);
     setError(null);
     try {
+      const raw = phone.trim();
+      const body = raw.includes("@")
+        ? { email: raw.toLowerCase(), password }
+        : { phone: normalizePhone(raw), password };
       const out = await api<Session>("/auth/login/password", {
         method: "POST",
-        body: { phone: normalizePhone(phone), password },
+        body,
       });
       saveSession(out);
+      setPassword("");
       router.push(out.user.role === "platform_admin" ? "/admin" : "/dashboard");
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -121,7 +142,7 @@ export default function LoginPage() {
         <p className="kicker">Himagiri Trade Desk</p>
         <h1>Sign in to buy or sell</h1>
         <p className="text-sm text-ink/65">
-          Phone-OTP authentication for verified wholesalers, anchor suppliers, and platform ops.
+          Sign in with verified Email or Phone (OTP or Password) for buyers, sellers, and platform ops.
         </p>
       </div>
 
@@ -138,7 +159,7 @@ export default function LoginPage() {
               : "border border-rule bg-white text-ink hover:bg-paper"
           }`}
         >
-          Phone OTP
+          Email / Phone OTP
         </button>
         <button
           type="button"
@@ -152,7 +173,7 @@ export default function LoginPage() {
               : "border border-rule bg-white text-ink hover:bg-paper"
           }`}
         >
-          Phone + Password
+          Email / Phone + Password
         </button>
       </div>
 
@@ -160,14 +181,14 @@ export default function LoginPage() {
 
       {mode === "password" ? (
         <form onSubmit={signInPassword} className="card card-body space-y-4">
-          <Field label="Phone number">
+          <Field label="Email or Phone number">
             <Input
-              inputMode="tel"
-              autoComplete="tel"
+              inputMode="email"
+              autoComplete="username"
               value={phone}
               onChange={(e) => setPhone(e.target.value)}
               readOnly={!hydrated}
-              placeholder="9802000099"
+              placeholder="Email or Phone (e.g. 9802000099)"
               required
             />
           </Field>
@@ -195,14 +216,17 @@ export default function LoginPage() {
         </form>
       ) : step === "phone" ? (
         <form onSubmit={requestOtp} className="card card-body space-y-4">
-          <Field label="Registered phone" hint="9–10 digits; Devanagari digits (०–९) are accepted.">
+          <Field
+            label="Email or Phone number"
+            hint="Enter verified Mail ID or 9–10 digit phone (Devanagari digits ०–९ accepted)."
+          >
             <Input
-              inputMode="tel"
-              autoComplete="tel"
+              inputMode="email"
+              autoComplete="username"
               value={phone}
               onChange={(e) => setPhone(e.target.value)}
               readOnly={!hydrated}
-              placeholder="9800000002"
+              placeholder="Email or Phone (e.g. 9800000002)"
               required
             />
           </Field>
@@ -246,7 +270,7 @@ export default function LoginPage() {
                 setError(null);
               }}
             >
-              Change phone
+              Change email / phone
             </Button>
           </div>
         </form>

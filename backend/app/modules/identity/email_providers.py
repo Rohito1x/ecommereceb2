@@ -27,9 +27,17 @@ class DevEmailOtpProvider:
         return None
 
 
+_PURPOSE_LABELS = {
+    "signup": "Account Registration",
+    "login": "Sign-In Verification",
+    "password_reset": "Password Reset",
+    "verify_email": "Email Verification",
+}
+
+
 def _compose_email_parts(code: str, purpose: str) -> tuple[str, str, str]:
     safe_code = html.escape(code)
-    label = "Account Registration" if purpose == "signup" else "Email Verification"
+    label = _PURPOSE_LABELS.get(purpose, "Email Verification")
     subject = f"Himagiri {label} Code: {code}"
     text_body = (
         f"Namaste from Himagiri!\n\n"

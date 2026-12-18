@@ -19,6 +19,7 @@ from app.modules.identity.auth import (
     require_tenant_owner,
     reset_user_password,
     signup_business,
+    verify_email_otp,
     verify_email_otp_for_purpose,
     verify_otp,
     verify_otp_for_purpose,
@@ -40,6 +41,7 @@ from app.modules.identity.schemas import (
     EmailOtpVerifyIn,
     EmailOtpVerifyTokenIn,
     EmailVerificationTokenOut,
+    ForgotPasswordIn,
     KycVerify,
     LoginOut,
     OtpPurposeTokenOut,
@@ -134,6 +136,12 @@ def email_otp_verify_token(
     return EmailVerificationTokenOut(email_verification_token=tok)
 
 
+@router.post("/auth/email/login", response_model=LoginOut)
+def email_otp_login(payload: EmailOtpVerifyIn, db: Session = Depends(get_db)) -> LoginOut:
+    token, ctx = verify_email_otp(db, payload.email, payload.code)
+    return _build_login_out(db, token, ctx)
+
+
 @router.post("/auth/email/verify", response_model=UserOut)
 def email_verify_account(
     payload: EmailOtpVerifyIn,
@@ -174,12 +182,17 @@ def auth_signup(
 
 @router.post("/auth/login/password", response_model=LoginOut)
 def login_password(payload: PasswordLoginIn, db: Session = Depends(get_db)) -> LoginOut:
-    token, ctx = authenticate_password(db, payload.phone, payload.password)
+    token, ctx = authenticate_password(db, payload.phone, payload.password, email=payload.email)
     return _build_login_out(db, token, ctx)
 
 
 @router.post("/auth/password/forgot", status_code=202)
-def forgot_password(payload: OtpRequest, db: Session = Depends(get_db)) -> dict:
+def forgot_password(payload: ForgotPasswordIn, db: Session = Depends(get_db)) -> dict:
+    if payload.email:
+        issue_email_otp(db, payload.email, purpose="password_reset")
+        return {"detail": "otp sent if the email is registered"}
+    if not payload.phone:
+        raise HTTPException(status_code=422, detail="email or phone is required")
     issue_otp(db, payload.phone, purpose="password_reset")
     return {"detail": "otp sent if the phone is registered"}
 
@@ -189,8 +202,10 @@ def password_reset(payload: PasswordResetIn, db: Session = Depends(get_db)) -> d
     reset_user_password(
         db,
         phone=payload.phone,
+        email=payload.email,
         new_password=payload.new_password,
         otp_verification_token=payload.otp_verification_token,
+        email_verification_token=payload.email_verification_token,
         code=payload.code,
     )
     return {"detail": "password reset successful; please sign in again"}

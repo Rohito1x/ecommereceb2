@@ -18,9 +18,20 @@ def _normalize_email(v: str) -> str:
     return s
 
 
+def _clean_phone_or_email(v: str | None) -> str | None:
+    if v is None or not v.strip():
+        return None
+    if "@" in v:
+        return _normalize_email(v)
+    norm = normalize_digits(v)
+    if not re.match(PHONE_RE, norm):
+        raise ValueError("phone must be 9-10 digits")
+    return norm
+
+
 class EmailOtpRequestIn(BaseModel):
     email: str
-    purpose: Literal["signup", "verify_email"] = "signup"
+    purpose: Literal["login", "signup", "verify_email", "password_reset"] = "signup"
 
     @field_validator("email")
     @classmethod
@@ -47,7 +58,7 @@ class EmailOtpVerifyIn(BaseModel):
 
 
 class EmailOtpVerifyTokenIn(EmailOtpVerifyIn):
-    purpose: Literal["signup", "verify_email"] = "signup"
+    purpose: Literal["signup", "verify_email", "password_reset"] = "signup"
 
 
 class EmailVerificationTokenOut(BaseModel):
@@ -181,32 +192,45 @@ class SignupIn(BaseModel):
         return self
 
 
-class PasswordLoginIn(BaseModel):
-    phone: str
+class _IdentifierMixin(BaseModel):
+    phone: str | None = None
+    email: str | None = None
+
+    @field_validator("phone")
+    @classmethod
+    def _phone(cls, v: str | None) -> str | None:
+        return _clean_phone_or_email(v)
+
+    @field_validator("email")
+    @classmethod
+    def _email(cls, v: str | None) -> str | None:
+        if v is None or not v.strip():
+            return None
+        return _normalize_email(v)
+
+    @model_validator(mode="after")
+    def _require_identifier(self) -> "_IdentifierMixin":
+        if self.phone and "@" in self.phone and self.email is None:
+            self.email = self.phone
+            self.phone = None
+        if not self.phone and not self.email:
+            raise ValueError("email or phone is required")
+        return self
+
+
+class PasswordLoginIn(_IdentifierMixin):
     password: str
 
-    @field_validator("phone")
-    @classmethod
-    def _phone(cls, v: str) -> str:
-        v = normalize_digits(v)
-        if not re.match(PHONE_RE, v):
-            raise ValueError("phone must be 9-10 digits")
-        return v
+
+class ForgotPasswordIn(_IdentifierMixin):
+    pass
 
 
-class PasswordResetIn(BaseModel):
-    phone: str
+class PasswordResetIn(_IdentifierMixin):
     otp_verification_token: str | None = None
+    email_verification_token: str | None = None
     code: str | None = None
     new_password: str
-
-    @field_validator("phone")
-    @classmethod
-    def _phone(cls, v: str) -> str:
-        v = normalize_digits(v)
-        if not re.match(PHONE_RE, v):
-            raise ValueError("phone must be 9-10 digits")
-        return v
 
     @field_validator("code")
     @classmethod
@@ -229,7 +253,9 @@ class PasswordResetIn(BaseModel):
 
     @model_validator(mode="after")
     def _require_proof(self) -> "PasswordResetIn":
-        if not self.otp_verification_token and not self.code:
+        if self.email and not self.email_verification_token and not self.otp_verification_token and not self.code:
+            raise ValueError("email_verification_token or code is required")
+        if self.phone and not self.otp_verification_token and not self.code:
             raise ValueError("otp_verification_token or code is required")
         return self
 

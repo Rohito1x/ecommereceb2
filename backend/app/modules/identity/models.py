@@ -85,9 +85,9 @@ class PurposeToken(Base):
 
 
 class AuthLoginAttempt(Base):
-    """Per-phone password brute-force lockout counter (no RLS)."""
+    """Per-identifier password brute-force lockout counter (no RLS)."""
     __tablename__ = "auth_login_attempts"
-    phone: Mapped[str] = mapped_column(String(15), primary_key=True)
+    phone: Mapped[str] = mapped_column(Text, primary_key=True)
     failed_count: Mapped[int] = mapped_column(Integer, default=0)
     locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

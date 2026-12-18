@@ -493,6 +493,179 @@ def test_mail_verified_signup_makes_phone_otp_optional(client, fixed_otp):
     assert dup_phone.status_code == 409
 
 
+def test_verified_email_password_login_lockout_and_migration_0013(client, fixed_otp, owner_conn):
+    from app.modules.identity.auth import hash_password
+
+    # Seed verified email user + unverified email user via owner SQL
+    pw_hash = hash_password("SuperAdmin#2082")
+    owner_conn.execute(
+        text(
+            "INSERT INTO users (tenant_id, phone, full_name, role, password_hash, email, email_verified_at, created_at) "
+            "VALUES (NULL, '9800000088', 'Ops Root', 'platform_admin', :h, 'Root.Ops@Himagiri.np', now(), now()), "
+            "(NULL, '9800000089', 'Unverified Ops', 'platform_admin', :h, 'unverified@himagiri.np', NULL, now())"
+        ),
+        {"h": pw_hash},
+    )
+    owner_conn.commit()
+
+    # Empty identifier rejected cleanly (422)
+    assert client.post("/auth/login/password", json={"password": "SuperAdmin#2082"}).status_code == 422
+
+    # Unverified email cannot sign in with password (401)
+    unver = client.post(
+        "/auth/login/password",
+        json={"email": "unverified@himagiri.np", "password": "SuperAdmin#2082"},
+    )
+    assert unver.status_code == 401
+    assert unver.json()["detail"] == "invalid email or password"
+
+    # Verified email works case-insensitively with `email` field OR `phone` field
+    ok1 = client.post(
+        "/auth/login/password",
+        json={"email": "root.ops@himagiri.np", "password": "SuperAdmin#2082"},
+    )
+    assert ok1.status_code == 200, ok1.text
+    assert ok1.json()["user"]["role"] == "platform_admin"
+    assert ok1.json()["user"]["email"] == "Root.Ops@Himagiri.np"
+
+    ok2 = client.post(
+        "/auth/login/password",
+        json={"phone": "ROOT.OPS@himagiri.np", "password": "SuperAdmin#2082"},
+    )
+    assert ok2.status_code == 200
+
+    # Email password brute-force lockout (5 attempts -> 429) + zero account enumeration
+    for i in range(4):
+        bad_reg = client.post("/auth/login/password", json={"email": "root.ops@himagiri.np", "password": f"bad-{i}"})
+        bad_unreg = client.post("/auth/login/password", json={"email": "nobody@himagiri.np", "password": f"bad-{i}"})
+        assert bad_reg.status_code == 401
+        assert bad_unreg.status_code == 401
+        assert bad_reg.json()["detail"] == bad_unreg.json()["detail"] == "invalid email or password"
+
+    locked = client.post("/auth/login/password", json={"email": "root.ops@himagiri.np", "password": "bad-5"})
+    assert locked.status_code == 429
+    assert (
+        client.post(
+            "/auth/login/password",
+            json={"email": "root.ops@himagiri.np", "password": "SuperAdmin#2082"},
+        ).status_code
+        == 429
+    )
+
+
+def test_email_otp_login_and_password_reset_with_migration_0014(client, fixed_otp, owner_conn):
+    from app.modules.identity.auth import hash_password
+
+    owner_conn.execute(
+        text(
+            "INSERT INTO users (tenant_id, phone, full_name, role, password_hash, email, email_verified_at, created_at) "
+            "VALUES (NULL, '9800000077', 'Email OTP Admin', 'platform_admin', :h, 'otp.admin@himagiri.np', now(), now()), "
+            "(NULL, '9800000078', 'Unverified OTP User', 'platform_admin', :h, 'unver.otp@himagiri.np', NULL, now())"
+        ),
+        {"h": hash_password("OldPass#2082")},
+    )
+    owner_conn.commit()
+
+    # Unknown or unverified email returns 202 generically (zero enumeration) and fails 401 at verify
+    assert client.post("/auth/email/request", json={"email": "nobody@himagiri.np", "purpose": "login"}).status_code == 202
+    assert client.post("/auth/email/request", json={"email": "unver.otp@himagiri.np", "purpose": "login"}).status_code == 202
+    assert (
+        owner_conn.execute(
+            text("SELECT count(*) FROM email_otp_codes WHERE email IN ('nobody@himagiri.np', 'unver.otp@himagiri.np')")
+        ).scalar()
+        == 0
+    )
+    assert client.post("/auth/email/login", json={"email": "nobody@himagiri.np", "code": "123456"}).status_code == 401
+    assert client.post("/auth/email/login", json={"email": "unver.otp@himagiri.np", "code": "123456"}).status_code == 401
+
+    # Verified user requests Email OTP login -> wrong code 401 -> right code 200
+    assert client.post("/auth/email/request", json={"email": "OTP.Admin@himagiri.np", "purpose": "login"}).status_code == 202
+    assert client.post("/auth/email/login", json={"email": "otp.admin@himagiri.np", "code": "000000"}).status_code == 401
+    login_res = client.post("/auth/email/login", json={"email": "otp.admin@himagiri.np", "code": "123456"})
+    assert login_res.status_code == 200, login_res.text
+    old_tok = login_res.json()["token"]
+    assert login_res.json()["user"]["role"] == "platform_admin"
+
+    # Single-use: replay fails 401
+    assert client.post("/auth/email/login", json={"email": "otp.admin@himagiri.np", "code": "123456"}).status_code == 401
+
+    # Forgot password via verified email -> revokes old_tok + clears lockout
+    assert client.post("/auth/password/forgot", json={"email": "otp.admin@himagiri.np"}).status_code == 202
+    reset_tok = client.post(
+        "/auth/email/verify-token",
+        json={"email": "otp.admin@himagiri.np", "code": "123456", "purpose": "password_reset"},
+    ).json()["email_verification_token"]
+    rst = client.post(
+        "/auth/password/reset",
+        json={
+            "email": "otp.admin@himagiri.np",
+            "email_verification_token": reset_tok,
+            "new_password": "ResetPass#2083",
+        },
+    )
+    assert rst.status_code == 200, rst.text
+    assert client.get("/platform/tenants", headers={"Authorization": f"Bearer {old_tok}"}).status_code == 401
+    assert (
+        client.post(
+            "/auth/login/password",
+            json={"email": "otp.admin@himagiri.np", "password": "ResetPass#2083"},
+        ).status_code
+        == 200
+    )
+
+
+def test_migration_0014_roundtrip_on_isolated_db():
+    owner_url = os.environ["HIMAGIRI_DB_OWNER_URL"]
+    base_url = owner_url.rsplit("/", 1)[0]
+    migr_db = "himagiri_migr_0014"
+    admin_eng = create_engine(f"{base_url}/postgres", isolation_level="AUTOCOMMIT")
+    with admin_eng.connect() as c:
+        c.execute(text(f"DROP DATABASE IF EXISTS {migr_db}"))
+        c.execute(text(f"CREATE DATABASE {migr_db}"))
+    try:
+        env = {**os.environ, "HIMAGIRI_DB_OWNER_URL": f"{base_url}/{migr_db}"}
+        subprocess.run([sys.executable, "-m", "alembic", "upgrade", "0014_email_login_otp"], cwd=BACKEND, check=True, env=env)
+        subprocess.run([sys.executable, "-m", "alembic", "downgrade", "0013_login_by_email"], cwd=BACKEND, check=True, env=env)
+        subprocess.run([sys.executable, "-m", "alembic", "upgrade", "0014_email_login_otp"], cwd=BACKEND, check=True, env=env)
+    finally:
+        with admin_eng.connect() as c:
+            c.execute(
+                text(
+                    "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+                    "WHERE datname = :d AND pid <> pg_backend_pid()"
+                ),
+                {"d": migr_db},
+            )
+            c.execute(text(f"DROP DATABASE IF EXISTS {migr_db}"))
+        admin_eng.dispose()
+
+
+def test_migration_0013_roundtrip_on_isolated_db():
+    owner_url = os.environ["HIMAGIRI_DB_OWNER_URL"]
+    base_url = owner_url.rsplit("/", 1)[0]
+    migr_db = "himagiri_migr_0013"
+    admin_eng = create_engine(f"{base_url}/postgres", isolation_level="AUTOCOMMIT")
+    with admin_eng.connect() as c:
+        c.execute(text(f"DROP DATABASE IF EXISTS {migr_db}"))
+        c.execute(text(f"CREATE DATABASE {migr_db}"))
+    try:
+        env = {**os.environ, "HIMAGIRI_DB_OWNER_URL": f"{base_url}/{migr_db}"}
+        subprocess.run([sys.executable, "-m", "alembic", "upgrade", "0013_login_by_email"], cwd=BACKEND, check=True, env=env)
+        subprocess.run([sys.executable, "-m", "alembic", "downgrade", "0012_db_object_storage"], cwd=BACKEND, check=True, env=env)
+        subprocess.run([sys.executable, "-m", "alembic", "upgrade", "0013_login_by_email"], cwd=BACKEND, check=True, env=env)
+    finally:
+        with admin_eng.connect() as c:
+            c.execute(
+                text(
+                    "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+                    "WHERE datname = :d AND pid <> pg_backend_pid()"
+                ),
+                {"d": migr_db},
+            )
+            c.execute(text(f"DROP DATABASE IF EXISTS {migr_db}"))
+        admin_eng.dispose()
+
+
 def test_migration_0011_roundtrip_on_isolated_db():
     owner_url = os.environ["HIMAGIRI_DB_OWNER_URL"]
     base_url = owner_url.rsplit("/", 1)[0]

@@ -111,8 +111,8 @@ test("Storefront images load, filters work, WhatsApp #HG links build cleanly & a
 
 test("Verified buyer password login, Add to Bulk Cart, Checkout, Live Tracking & Dashboard", async ({ page }) => {
   await page.goto("/login");
-  await page.getByRole("button", { name: "Phone + Password" }).click();
-  await page.getByPlaceholder("9802000099").fill("9802000099");
+  await page.getByRole("button", { name: "Email / Phone + Password" }).click();
+  await page.getByPlaceholder(/Email or Phone/i).fill("9802000099");
   await page.getByPlaceholder("Enter password").fill("Himagiri#2082");
   await page.getByRole("button", { name: "Sign in with password" }).click();
 
@@ -196,9 +196,34 @@ test("Self-Signup with Mail OTP (Phone OTP skipped) -> Forgot Password -> Reset 
   });
   expect(oldSessionRes.status()).toBe(401);
 
-  await page.getByRole("button", { name: "Phone + Password" }).click();
-  await page.getByPlaceholder("9802000099").fill(uniquePhone);
+  await page.getByRole("button", { name: "Email / Phone + Password" }).click();
+  await page.getByPlaceholder(/Email or Phone/i).fill(uniquePhone);
   await page.getByPlaceholder("Enter password").fill("NewE2ePass#2083");
   await page.getByRole("button", { name: "Sign in with password" }).click();
   await expect(page).toHaveURL(/\/dashboard/, { timeout: 15_000 });
+
+  // Confirm signing in via Email OTP on "Email / Phone OTP" tab
+  await page.getByRole("button", { name: "Sign out" }).click();
+  await expect(page).toHaveURL(/\/login/, { timeout: 15_000 });
+  await page.getByRole("button", { name: "Email / Phone OTP" }).click();
+  await page.getByPlaceholder(/Email or Phone/i).fill(uniqueEmail);
+  const emailLoginReq = page.waitForResponse(
+    (res) => res.url().includes("/auth/email/request") && res.request().method() === "POST",
+  );
+  await page.getByRole("button", { name: "Send OTP" }).click();
+  expect((await emailLoginReq).status()).toBe(202);
+  const loginEmailOtp = readLatestEmailOtp(uniqueEmail);
+  await page.locator('input[autocomplete="one-time-code"]').fill(loginEmailOtp);
+  await page.getByRole("button", { name: "Verify & sign in" }).click();
+  await expect(page).toHaveURL(/\/$/);
+
+  // Also confirm signing in with verified email + password works cleanly
+  await page.getByRole("button", { name: "Sign out" }).click();
+  await expect(page).toHaveURL(/\/login/, { timeout: 15_000 });
+  await page.getByRole("button", { name: "Email / Phone + Password" }).click();
+  await page.getByPlaceholder(/Email or Phone/i).fill(uniqueEmail);
+  await page.getByPlaceholder("Enter password").fill("NewE2ePass#2083");
+  await page.getByRole("button", { name: "Sign in with password" }).click();
+  await expect(page).toHaveURL(/\/dashboard/, { timeout: 15_000 });
+  await expect(page.getByText(`Verified Mail: ${uniqueEmail}`)).toBeVisible({ timeout: 10_000 });
 });

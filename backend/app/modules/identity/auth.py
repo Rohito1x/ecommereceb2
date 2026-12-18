@@ -131,7 +131,7 @@ def deliver_email_otp(email: str, code: str, purpose: str) -> None:
 
 
 def issue_email_otp(db: Session, email: str, purpose: str = "signup") -> None:
-    if purpose not in ("signup", "verify_email", "password_reset"):
+    if purpose not in ("login", "signup", "verify_email", "password_reset"):
         raise HTTPException(status_code=422, detail="invalid email verification purpose")
     if settings.env == "prod" and settings.email_otp_provider == "dev":
         raise HTTPException(
@@ -154,6 +154,13 @@ def issue_email_otp(db: Session, email: str, purpose: str = "signup") -> None:
     )
     if recent >= settings.otp_hourly_limit:
         raise HTTPException(status_code=429, detail="email verification rate limit exceeded, try later")
+    if purpose in ("login", "password_reset"):
+        registered = db.execute(
+            text("SELECT id FROM find_user_auth_by_email(:e)"),
+            {"e": norm_email},
+        ).fetchone()
+        if registered is None:
+            return
     code = generate_otp()
     db.add(
         EmailOtpCode(
@@ -211,7 +218,7 @@ def _consume_matching_email_otp(db: Session, email: str, code: str, purpose: str
 
 
 def verify_email_otp_for_purpose(db: Session, email: str, code: str, purpose: str = "signup") -> str:
-    if purpose not in ("signup", "verify_email"):
+    if purpose not in ("signup", "verify_email", "password_reset"):
         raise HTTPException(status_code=422, detail="invalid verification purpose")
     norm_email = email.strip().lower()
     _consume_matching_email_otp(db, norm_email, code, purpose)
@@ -393,19 +400,37 @@ def consume_purpose_token(db: Session, phone: str, token: str, purpose: str) -> 
         raise HTTPException(status_code=401, detail="invalid or expired verification token")
 
 
-def authenticate_password(db: Session, phone: str, password: str) -> tuple[str, UserContext]:
+def authenticate_password(
+    db: Session,
+    phone: str | None = None,
+    password: str = "",
+    *,
+    email: str | None = None,
+) -> tuple[str, UserContext]:
     now = utcnow()
-    attempt = db.get(AuthLoginAttempt, phone)
+    if email is not None and email.strip():
+        norm_email = email.strip().lower()
+        attempt_key = f"email:{norm_email}"
+        err_detail = "invalid email or password"
+        lookup_sql = (
+            "SELECT id, tenant_id, phone, full_name, role, password_hash, email, email_verified_at "
+            "FROM find_user_auth_by_email(:k)"
+        )
+        lookup_val = norm_email
+    else:
+        attempt_key = phone or ""
+        err_detail = "invalid phone or password"
+        lookup_sql = (
+            "SELECT id, tenant_id, phone, full_name, role, password_hash, email, email_verified_at "
+            "FROM find_user_auth_by_phone(:k)"
+        )
+        lookup_val = attempt_key
+
+    attempt = db.get(AuthLoginAttempt, attempt_key)
     if attempt is not None and attempt.locked_until is not None and attempt.locked_until > now:
         raise HTTPException(status_code=429, detail="too many failed attempts, try again later")
 
-    user_row = db.execute(
-        text(
-            "SELECT id, tenant_id, phone, full_name, role, password_hash, email, email_verified_at "
-            "FROM find_user_auth_by_phone(:p)"
-        ),
-        {"p": phone},
-    ).fetchone()
+    user_row = db.execute(text(lookup_sql), {"k": lookup_val}).fetchone()
     ok = verify_password(password, user_row[5] if user_row is not None else None)
     if not ok or user_row is None:
         prev_count = (
@@ -427,14 +452,14 @@ def authenticate_password(db: Session, phone: str, password: str) -> tuple[str, 
                 "VALUES (:p, :c, :l, :u) "
                 "ON CONFLICT (phone) DO UPDATE SET failed_count = :c, locked_until = :l, updated_at = :u"
             ),
-            {"p": phone, "c": new_count, "l": lock_ts, "u": now},
+            {"p": attempt_key, "c": new_count, "l": lock_ts, "u": now},
         )
         db.commit()
         if lock_ts is not None:
             raise HTTPException(status_code=429, detail="too many failed attempts, try again later")
-        raise HTTPException(status_code=401, detail="invalid phone or password")
+        raise HTTPException(status_code=401, detail=err_detail)
 
-    db.execute(text("DELETE FROM auth_login_attempts WHERE phone = :p"), {"p": phone})
+    db.execute(text("DELETE FROM auth_login_attempts WHERE phone = :p"), {"p": attempt_key})
     token = secrets.token_urlsafe(48)
     db.add(
         SessionToken(
@@ -460,23 +485,44 @@ def authenticate_password(db: Session, phone: str, password: str) -> tuple[str, 
 def reset_user_password(
     db: Session,
     *,
-    phone: str,
+    phone: str | None = None,
+    email: str | None = None,
     new_password: str,
     otp_verification_token: str | None = None,
+    email_verification_token: str | None = None,
     code: str | None = None,
 ) -> None:
-    if otp_verification_token:
-        consume_purpose_token(db, phone, otp_verification_token, "password_reset")
-    elif code:
-        _consume_matching_otp(db, phone, code, "password_reset")
+    if email is not None and email.strip():
+        norm_email = email.strip().lower()
+        ver_tok = email_verification_token or otp_verification_token
+        if ver_tok:
+            consume_email_verification_token(db, norm_email, ver_tok, "password_reset")
+        elif code:
+            _consume_matching_email_otp(db, norm_email, code, "password_reset")
+        else:
+            raise HTTPException(status_code=422, detail="email_verification_token or code is required")
+        pw_hash = hash_password(new_password)
+        row = db.execute(
+            text("SELECT user_id, tenant_id FROM auth_reset_password_by_email(:e, :h)"),
+            {"e": norm_email, "h": pw_hash},
+        ).fetchone()
+        audit_detail = {"email_domain": norm_email.split("@")[-1]}
     else:
-        raise HTTPException(status_code=422, detail="otp_verification_token or code is required")
+        if not phone:
+            raise HTTPException(status_code=422, detail="email or phone is required")
+        if otp_verification_token:
+            consume_purpose_token(db, phone, otp_verification_token, "password_reset")
+        elif code:
+            _consume_matching_otp(db, phone, code, "password_reset")
+        else:
+            raise HTTPException(status_code=422, detail="otp_verification_token or code is required")
+        pw_hash = hash_password(new_password)
+        row = db.execute(
+            text("SELECT user_id, tenant_id FROM auth_reset_password(:p, :h)"),
+            {"p": phone, "h": pw_hash},
+        ).fetchone()
+        audit_detail = {"phone_last4": phone[-4:]}
 
-    pw_hash = hash_password(new_password)
-    row = db.execute(
-        text("SELECT user_id, tenant_id FROM auth_reset_password(:p, :h)"),
-        {"p": phone, "h": pw_hash},
-    ).fetchone()
     if row is None:
         db.rollback()
         raise HTTPException(status_code=401, detail="invalid reset request")
@@ -491,7 +537,7 @@ def reset_user_password(
                 action="auth.password_reset",
                 target_type="user",
                 target_id=row[0],
-                detail_json={"phone_last4": phone[-4:]},
+                detail_json=audit_detail,
                 created_at=utcnow(),
             )
         )
@@ -624,6 +670,42 @@ def signup_business(
         role="owner",
         email=norm_email,
         email_verified_at=email_verified_at,
+    )
+
+
+def verify_email_otp(db: Session, email: str, code: str) -> tuple[str, UserContext]:
+    norm_email = email.strip().lower()
+    user_row = db.execute(
+        text(
+            "SELECT id, tenant_id, phone, full_name, role, password_hash, email, email_verified_at "
+            "FROM find_user_auth_by_email(:e)"
+        ),
+        {"e": norm_email},
+    ).fetchone()
+    if user_row is None:
+        # No user-existence leak: same error as a wrong code.
+        raise HTTPException(status_code=401, detail="invalid email or code")
+    _consume_matching_email_otp(db, norm_email, code, "login")
+    token = secrets.token_urlsafe(48)
+    now = utcnow()
+    db.add(
+        SessionToken(
+            token=token,
+            user_id=user_row[0],
+            tenant_id=user_row[1],
+            expires_at=now + timedelta(days=settings.session_days),
+            created_at=now,
+        )
+    )
+    db.commit()
+    return token, UserContext(
+        user_id=user_row[0],
+        tenant_id=user_row[1],
+        phone=user_row[2],
+        full_name=user_row[3],
+        role=user_row[4],
+        email=user_row[6],
+        email_verified_at=user_row[7],
     )
 
 

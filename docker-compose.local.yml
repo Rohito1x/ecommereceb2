@@ -10,3 +10,8 @@ services:
   worker:
     environment:
       HIMAGIRI_DEV_LOG_OTP: "true"
+
+  frontend:
+    build:
+      args:
+        NEXT_PUBLIC_API_URL: /api

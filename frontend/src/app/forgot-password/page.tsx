@@ -2,30 +2,40 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 
 import { Button, ErrorNote, Field, Input, Note } from "@/components/ui";
 import { api } from "@/lib/api";
 import { normalizePhone } from "@/lib/phone";
 
+const emptySubscribe = () => () => {};
+
 export default function ForgotPasswordPage() {
   const router = useRouter();
+  const hydrated = useSyncExternalStore(
+    emptySubscribe,
+    () => true,
+    () => false,
+  );
   const [step, setStep] = useState<1 | 2 | 3>(1);
-  const [phone, setPhone] = useState("");
+  const [identifier, setIdentifier] = useState("");
   const [code, setCode] = useState("");
   const [token, setToken] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const isEmail = identifier.trim().includes("@");
+
   async function sendOtp(e: React.FormEvent) {
     e.preventDefault();
     setBusy(true);
     setError(null);
     try {
+      const raw = identifier.trim();
       await api("/auth/password/forgot", {
         method: "POST",
-        body: { phone: normalizePhone(phone) },
+        body: isEmail ? { email: raw.toLowerCase() } : { phone: normalizePhone(raw) },
       });
       setStep(2);
     } catch (err) {
@@ -40,11 +50,20 @@ export default function ForgotPasswordPage() {
     setBusy(true);
     setError(null);
     try {
-      const res = await api<{ otp_verification_token: string }>("/auth/otp/verify-token", {
-        method: "POST",
-        body: { phone: normalizePhone(phone), code, purpose: "password_reset" },
-      });
-      setToken(res.otp_verification_token);
+      const raw = identifier.trim();
+      if (isEmail) {
+        const res = await api<{ email_verification_token: string }>("/auth/email/verify-token", {
+          method: "POST",
+          body: { email: raw.toLowerCase(), code, purpose: "password_reset" },
+        });
+        setToken(res.email_verification_token);
+      } else {
+        const res = await api<{ otp_verification_token: string }>("/auth/otp/verify-token", {
+          method: "POST",
+          body: { phone: normalizePhone(raw), code, purpose: "password_reset" },
+        });
+        setToken(res.otp_verification_token);
+      }
       setStep(3);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -62,13 +81,20 @@ export default function ForgotPasswordPage() {
     setBusy(true);
     setError(null);
     try {
+      const raw = identifier.trim();
       await api("/auth/password/reset", {
         method: "POST",
-        body: {
-          phone: normalizePhone(phone),
-          otp_verification_token: token,
-          new_password: newPassword,
-        },
+        body: isEmail
+          ? {
+              email: raw.toLowerCase(),
+              email_verification_token: token,
+              new_password: newPassword,
+            }
+          : {
+              phone: normalizePhone(raw),
+              otp_verification_token: token,
+              new_password: newPassword,
+            },
       });
       router.push("/login");
     } catch (err) {
@@ -84,13 +110,13 @@ export default function ForgotPasswordPage() {
         <p className="kicker">Account Recovery</p>
         <h1>Reset Password</h1>
         <p className="text-sm text-ink/65">
-          Verify your registered phone via OTP. All prior active sessions are signed out automatically.
+          Verify your registered Email or Phone via OTP. All prior active sessions are signed out automatically.
         </p>
       </div>
 
       <div className="flex items-center gap-2 text-xs">
         <span className={`badge ${step === 1 ? "border-sindoor bg-sindoor/10 text-sindoor" : "border-ledger/40 text-ledger"}`}>
-          1. Phone
+          1. Email or Phone
         </span>
         <span className="text-ink/30">→</span>
         <span className={`badge ${step === 2 ? "border-sindoor bg-sindoor/10 text-sindoor" : step > 2 ? "border-ledger/40 text-ledger" : "border-rule text-ink/50"}`}>
@@ -106,22 +132,23 @@ export default function ForgotPasswordPage() {
 
       {step === 1 ? (
         <form onSubmit={sendOtp} className="card card-body space-y-4">
-          <Field label="Registered phone">
+          <Field label="Registered Email or Phone">
             <Input
-              inputMode="tel"
-              value={phone}
-              onChange={(e) => setPhone(e.target.value)}
-              placeholder="9802000099"
+              inputMode="email"
+              value={identifier}
+              onChange={(e) => setIdentifier(e.target.value)}
+              readOnly={!hydrated}
+              placeholder="Email or Phone (e.g. 9802000099)"
               required
             />
           </Field>
-          <Button type="submit" variant="primary" className="w-full" disabled={busy}>
+          <Button type="submit" variant="primary" className="w-full" disabled={busy || !hydrated}>
             {busy ? "Sending..." : "Send Reset OTP"}
           </Button>
         </form>
       ) : step === 2 ? (
         <form onSubmit={verifyCode} className="card card-body space-y-4">
-          <Note>Enter the 6-digit OTP issued for {phone}.</Note>
+          <Note>Enter the 6-digit OTP issued for {identifier}.</Note>
           <Field label="6-digit OTP">
             <Input
               inputMode="numeric"
@@ -132,7 +159,7 @@ export default function ForgotPasswordPage() {
               required
             />
           </Field>
-          <Button type="submit" variant="primary" className="w-full" disabled={busy}>
+          <Button type="submit" variant="primary" className="w-full" disabled={busy || !hydrated}>
             {busy ? "Verifying..." : "Verify Code →"}
           </Button>
         </form>
@@ -148,7 +175,7 @@ export default function ForgotPasswordPage() {
               required
             />
           </Field>
-          <Button type="submit" variant="primary" className="w-full" disabled={busy}>
+          <Button type="submit" variant="primary" className="w-full" disabled={busy || !hydrated}>
             {busy ? "Updating..." : "Save Password & Sign In"}
           </Button>
         </form>

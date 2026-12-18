@@ -622,8 +622,17 @@ def run() -> None:
 
         # Update documented demo accounts with password login support (keeps OTP intact!)
         admin = db.scalar(select(User).where(User.phone == "9800000001"))
-        if admin is not None and not admin.password_hash:
-            admin.password_hash = demo_pw_hash
+        if admin is not None:
+            env_admin_email = os.environ.get("HIMAGIRI_ADMIN_EMAIL", "").strip().lower()
+            env_admin_pw = os.environ.get("HIMAGIRI_ADMIN_PASSWORD", "")
+            if env_admin_email:
+                admin.email = env_admin_email
+                admin.email_verified_at = utcnow()
+            if env_admin_pw:
+                admin.password_hash = hash_password(env_admin_pw)
+                admin.password_changed_at = utcnow()
+            elif not admin.password_hash:
+                admin.password_hash = demo_pw_hash
 
         # Upgrade anchor corridor supplier (9801000001) seller_profile & demo buyer password
         corridor_sup = db.scalar(select(Tenant).where(Tenant.kind == "supplier").order_by(Tenant.id))
